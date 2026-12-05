@@ -2,6 +2,90 @@ import type { FeatureCollection, Point } from 'geojson';
 import type { Map as SectorMap, SymbolLayerSpecification } from 'maplibre-gl';
 import type { UnitView, Position } from '../simulation';
 import { mapCoordinate } from './projection';
+import { roadRoute } from './roadNetwork';
+
+// Real road-network patrol loops around each patrolling unit's Singapore sector
+const PATROL_WAYPOINTS: Record<string, readonly Position[]> = {
+  'P-12': [
+    { x: 267.55, y: 261.78 },
+    { x: 317.33, y: 346.07 },
+    { x: 360, y: 295 },
+  ],
+  'P-18': [
+    { x: 267.55, y: 261.78 },
+    { x: 335, y: 215 },
+    { x: 390, y: 270 },
+  ],
+  'P-24': [
+    { x: 548.88, y: 507.85 },
+    { x: 461.77, y: 484.28 },
+    { x: 515, y: 430 },
+  ],
+  'T-07': [
+    { x: 548.88, y: 507.85 },
+    { x: 615, y: 455 },
+    { x: 575, y: 395 },
+  ],
+  'T-02': [
+    { x: 707.33, y: 346.78 },
+    { x: 651.33, y: 383.92 },
+    { x: 767.11, y: 274.64 },
+  ],
+  'R-04': [
+    { x: 532.22, y: 196.07 },
+    { x: 553.33, y: 278.57 },
+    { x: 485, y: 235 },
+  ],
+};
+
+const patrolLoopCache = new Map<string, readonly Position[]>();
+
+function getPatrolLoop(unitId: string): readonly Position[] | null {
+  if (patrolLoopCache.has(unitId)) return patrolLoopCache.get(unitId)!;
+  const pts = PATROL_WAYPOINTS[unitId];
+  if (!pts || pts.length < 2) return null;
+  const full: Position[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const seg = roadRoute(pts[i], pts[(i + 1) % pts.length]);
+    for (let j = i === 0 ? 0 : 1; j < seg.length; j++) {
+      full.push(seg[j]);
+    }
+  }
+  patrolLoopCache.set(unitId, full);
+  return full;
+}
+
+function sampleLoop(
+  loop: readonly Position[],
+  distance: number,
+): { position: Position; toward: Position } {
+  const segLengths: number[] = [];
+  let total = 0;
+  for (let i = 0; i < loop.length - 1; i++) {
+    const len = Math.hypot(
+      loop[i + 1].x - loop[i].x,
+      loop[i + 1].y - loop[i].y,
+    );
+    segLengths.push(len);
+    total += len;
+  }
+  if (total <= 0) return { position: loop[0], toward: loop[0] };
+  let rem = ((distance % total) + total) % total;
+  for (let i = 0; i < segLengths.length; i++) {
+    const len = segLengths[i];
+    if (rem <= len || i === segLengths.length - 1) {
+      const t = len > 0 ? rem / len : 0;
+      const a = loop[i];
+      const b = loop[i + 1];
+      return {
+        position: { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t },
+        toward: b,
+      };
+    }
+    rem -= len;
+  }
+  return { position: loop[0], toward: loop[1] ?? loop[0] };
+}
 
 const badgeSize = 192;
 const iconSize = 40 / badgeSize;
@@ -177,18 +261,27 @@ function streetPose(
   const dx = (nextLng - lng) * Math.cos((lat * Math.PI) / 180);
   const dy = lat - nextLat;
   if (!dx && !dy) return;
+  const degrees = (Math.atan2(dy, dx) * 180) / Math.PI;
   const east =
     previous && Math.abs(dx) < 0.15 * Math.abs(dy) ? previous.east : dx >= 0;
-  return { east, rotation: 0 };
+  return { east, rotation: east ? degrees : degrees - (degrees >= 0 ? 180 : -180) };
 }
 
 export function fleetFeatures(
   units: readonly UnitView[],
   selected: string,
   poses: Map<string, VehiclePose>,
+  timeMs = 0,
 ): FeatureCollection<Point> {
-  const stops = new Map<string, UnitView[]>();
-  for (const unit of units) {
+  const stops = new Map<
+    string,
+    { unit: UnitView; displayPos: Position; patrolling: boolean }[]
+  >();
+  for (let idx = 0; idx < units.length; idx++) {
+    const unit = units[idx];
+    let displayPos = unit.position;
+    let patrolling = false;
+
     if (unit.status === 'en_route' && unit.remainingRoute[1]) {
       const pose = streetPose(
         unit.position,
@@ -196,33 +289,55 @@ export function fleetFeatures(
         poses.get(unit.id),
       );
       if (pose) poses.set(unit.id, pose);
+    } else if (unit.status === 'available' && timeMs > 0) {
+      const loop = getPatrolLoop(unit.id);
+      if (loop && loop.length > 1) {
+        patrolling = true;
+        // Gentle cruise speed along real roads with per-unit phase offset
+        const phaseOffset = idx * 47;
+        const cruiseDist = (timeMs / 1000) * (unit.speed * 0.08) + phaseOffset;
+        const sample = sampleLoop(loop, cruiseDist);
+        displayPos = sample.position;
+        const pose = streetPose(
+          sample.position,
+          sample.toward,
+          poses.get(unit.id),
+        );
+        if (pose) poses.set(unit.id, pose);
+      }
     }
-    const key = unit.position.x + ',' + unit.position.y;
+
+    const key = Math.round(displayPos.x) + ',' + Math.round(displayPos.y);
+    const entry = { unit, displayPos, patrolling };
     const peers = stops.get(key);
-    if (peers) peers.push(unit);
-    else stops.set(key, [unit]);
+    if (peers) peers.push(entry);
+    else stops.set(key, [entry]);
   }
 
   return {
     type: 'FeatureCollection',
     features: Array.from(stops.values(), (peers) => {
-      const unit = peers.find((u) => u.id === selected) ?? peers[0];
+      const primary =
+        peers.find((p) => p.unit.id === selected) ?? peers[0];
+      const { unit, displayPos, patrolling } = primary;
       const pose = poses.get(unit.id) ?? { rotation: 0, east: false };
-      const ids = peers.map((u) => u.id);
+      const ids = peers.map((p) => p.unit.id);
       const status =
         unit.status === 'en_route'
           ? `ETA ${Math.ceil(unit.etaMs / 1000)}s`
           : unit.status === 'on_scene'
             ? 'ON SCENE'
-            : '';
+            : patrolling
+              ? 'PATROL'
+              : '';
       return {
         type: 'Feature',
         id: unit.id,
-        geometry: { type: 'Point', coordinates: mapCoordinate(unit.position) },
+        geometry: { type: 'Point', coordinates: mapCoordinate(displayPos) },
         properties: {
           ids: ids.join(' '),
           sprite: unit.type + (pose.east ? '-east' : '-west'),
-          rotation: 0,
+          rotation: pose.rotation,
           selected: unit.id === selected,
           priority: unit.id === selected ? 2 : status ? 1 : 0,
           status: unit.status,

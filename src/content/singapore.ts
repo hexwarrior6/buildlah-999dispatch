@@ -158,14 +158,22 @@ export const defaultScenarios: readonly IncidentScenario[] = [
 ];
 
 export const defaultFleet: readonly UnitDefinition[] = [
-  { id: 'P-12', type: 'police', base: 'West patrol post', position: { x: 267.5555555555636, y: 261.78571428571405 }, speed: 21 },
-  { id: 'P-24', type: 'police', base: 'Harbour patrol post', position: { x: 548.8888888888887, y: 507.8571428571425 }, speed: 21 },
-  { id: 'T-02', type: 'traffic_police', base: 'East patrol post', position: { x: 707.3333333333507, y: 346.78571428571416 }, speed: 22 },
-  { id: 'F-06', type: 'fire', base: 'Central fire station', position: { x: 470.00000000000205, y: 384.6428571428568 }, speed: 17 },
-  { id: 'R-04', type: 'red_rhino', base: 'North fire post', position: { x: 532.2222222222372, y: 196.0714285714284 }, speed: 20 },
-  { id: 'S-05', type: 'rescue', base: 'Central rescue post', position: { x: 470.00000000000205, y: 384.6428571428568 }, speed: 18 },
-  { id: 'M-03', type: 'ambulance', base: 'North medical post', position: { x: 460.4444444444451, y: 168.21428571428544 }, speed: 21 },
-  { id: 'M-08', type: 'ambulance', base: 'East medical post', position: { x: 707.3333333333507, y: 346.78571428571416 }, speed: 21 },
+  // West SPF Division HQ (2 units)
+  { id: 'P-12', type: 'police', base: 'West SPF HQ', position: { x: 267.5555555555636, y: 261.78571428571405 }, speed: 21 },
+  { id: 'P-18', type: 'police', base: 'West SPF HQ', position: { x: 267.5555555555636, y: 261.78571428571405 }, speed: 21 },
+  // Harbour SPF Division HQ (2 units)
+  { id: 'P-24', type: 'police', base: 'Harbour SPF HQ', position: { x: 548.8888888888887, y: 507.8571428571425 }, speed: 21 },
+  { id: 'T-07', type: 'traffic_police', base: 'Harbour SPF HQ', position: { x: 548.8888888888887, y: 507.8571428571425 }, speed: 22 },
+  // Central SCDF HQ (3 units)
+  { id: 'F-06', type: 'fire', base: 'Central SCDF HQ', position: { x: 470.00000000000205, y: 384.6428571428568 }, speed: 17 },
+  { id: 'S-05', type: 'rescue', base: 'Central SCDF HQ', position: { x: 470.00000000000205, y: 384.6428571428568 }, speed: 18 },
+  { id: 'M-04', type: 'ambulance', base: 'Central SCDF HQ', position: { x: 470.00000000000205, y: 384.6428571428568 }, speed: 21 },
+  // North SCDF Station (2 units)
+  { id: 'R-04', type: 'red_rhino', base: 'North SCDF HQ', position: { x: 532.2222222222372, y: 196.0714285714284 }, speed: 20 },
+  { id: 'M-03', type: 'ambulance', base: 'North SCDF HQ', position: { x: 460.4444444444451, y: 168.21428571428544 }, speed: 21 },
+  // East Combined HQ (2 units)
+  { id: 'T-02', type: 'traffic_police', base: 'East Combined HQ', position: { x: 707.3333333333507, y: 346.78571428571416 }, speed: 22 },
+  { id: 'M-08', type: 'ambulance', base: 'East Combined HQ', position: { x: 707.3333333333507, y: 346.78571428571416 }, speed: 21 },
 ];
 
 export const defaultSchedule = [

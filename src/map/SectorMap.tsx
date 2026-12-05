@@ -218,17 +218,21 @@ export default function SectorMap({
   const fleetTypes = useRef([...new Set(world.units.map((unit) => unit.type))]);
   const initialBases = useRef(
     Array.from(
-      new globalThis.Map(
-        world.units.map((u) => [
-          u.base,
-          {
+      world.units.reduce((acc, u) => {
+        const existing = acc.get(u.base);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          acc.set(u.base, {
             base: u.base,
             dept: departmentFor(u.type),
             position: u.position,
             unitId: u.id,
-          },
-        ]),
-      ).values(),
+            count: 1,
+          });
+        }
+        return acc;
+      }, new globalThis.Map<string, { base: string; dept: string; position: Position; unitId: string; count: number }>()).values(),
     ),
   );
   const selectUnit = useRef(onSelect);
@@ -290,15 +294,16 @@ export default function SectorMap({
         'bottom-right',
       );
 
-      // Render HQ Station Markers cleanly on the map
+      // Render HQ Station Markers cleanly on the map (icon-first emblem)
       for (const hq of initialBases.current) {
         const el = document.createElement('button');
         el.type = 'button';
         el.className = `hq-marker dept-${hq.dept}`;
-        el.title = `HQ · ${hq.base}`;
+        el.title = `HQ · ${hq.base} (${hq.count} units)`;
+        const shortZone = hq.base.split(' ')[0].toUpperCase();
         el.innerHTML = `
-          <img src="/art/${hq.dept}-station-badge.webp" alt="" />
-          <span>${hq.base.replace(/\s+(post|station)$/i, '')}</span>
+          <span class="hq-emblem"><img src="/art/${hq.dept}-station-badge.webp" alt="" /></span>
+          <span class="hq-code">${shortZone} HQ · ${hq.count}</span>
         `;
         el.onclick = (e) => {
           e.stopPropagation();
@@ -309,7 +314,11 @@ export default function SectorMap({
             duration: 480,
           });
         };
-        const m = new Marker({ element: el, anchor: 'bottom', offset: [0, -18] })
+        const m = new Marker({
+          element: el,
+          anchor: 'center',
+          subpixelPositioning: true,
+        })
           .setLngLat(mapCoordinate(hq.position))
           .addTo(instance);
         hqMarkers.current.push(m);
@@ -397,7 +406,9 @@ export default function SectorMap({
     if (ready) {
       instance
         .getSource<GeoJSONSource>('fleet')
-        ?.setData(fleetFeatures(world.units, selected, poses.current));
+        ?.setData(
+          fleetFeatures(world.units, selected, poses.current, world.timeMs),
+        );
       instance.getSource<GeoJSONSource>('dispatchRoutes')?.setData({
         type: 'FeatureCollection',
         features: world.units.flatMap((unit) =>

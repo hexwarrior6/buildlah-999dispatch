@@ -569,42 +569,74 @@ button:disabled {
     );
 }
 
-/* Map HQ Station Markers */
+/* Map HQ Station Markers — zero-size anchor locked to exact geographic coordinate */
 .hq-marker {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px 2px 3px;
-  border-radius: 999px;
-  background: rgba(6, 15, 26, 0.82);
-  border: 1px solid rgba(130, 195, 240, 0.28);
-  backdrop-filter: blur(8px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  position: relative;
+  width: 0;
+  height: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  overflow: visible;
   cursor: pointer;
-  opacity: 0.88;
-  transition: opacity 0.15s ease, transform 0.15s ease, border-color 0.15s ease;
 }
 
 .hq-marker:hover {
-  opacity: 1;
-  transform: scale(1.06);
-  border-color: var(--cy);
-  background: rgba(11, 24, 40, 0.95);
+  background: transparent;
 }
 
-.hq-marker img {
-  width: 18px;
-  height: 18px;
+.hq-emblem {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(6, 15, 26, 0.88);
+  border: 1.5px solid rgba(70, 191, 255, 0.65);
+  box-shadow: 0 0 14px rgba(70, 191, 255, 0.35), 0 4px 10px rgba(0, 0, 0, 0.6);
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.hq-marker:hover .hq-emblem {
+  transform: translate(-50%, -50%) scale(1.1);
+  border-color: #fff;
+}
+
+.hq-marker.dept-fire .hq-emblem {
+  border-color: rgba(255, 82, 99, 0.7);
+  box-shadow: 0 0 14px rgba(255, 82, 99, 0.35), 0 4px 10px rgba(0, 0, 0, 0.6);
+}
+
+.hq-marker.dept-ambulance .hq-emblem {
+  border-color: rgba(40, 230, 160, 0.7);
+  box-shadow: 0 0 14px rgba(40, 230, 160, 0.35), 0 4px 10px rgba(0, 0, 0, 0.6);
+}
+
+.hq-emblem img {
+  width: 26px;
+  height: 26px;
   object-fit: contain;
   display: block;
 }
 
-.hq-marker span {
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.4px;
-  color: #cfe6f7;
+.hq-code {
+  position: absolute;
+  left: 0;
+  top: 20px;
+  transform: translateX(-50%);
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(5, 13, 24, 0.88);
+  border: 1px solid rgba(130, 195, 240, 0.25);
+  font: 800 8.5px/1.15 ui-monospace, monospace;
+  letter-spacing: 0.6px;
+  color: #cbe6fa;
   white-space: nowrap;
+  pointer-events: none;
 }
 
 .map-loading {
@@ -1969,15 +2001,15 @@ button:disabled {
   color: #b8ffe3;
 }
 
-/* MAP BEACONS (using custom incident-*.webp artwork) & RADIO BUBBLES */
+/* MAP BEACONS — zero-size anchor locked to exact incident coordinate */
 .incident-beacon {
   position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  width: 0;
+  height: 0;
   padding: 0;
   border: none;
   background: transparent;
+  overflow: visible;
   cursor: pointer;
 }
 
@@ -1986,14 +2018,17 @@ button:disabled {
 }
 
 .beacon-hex {
-  position: relative;
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
   z-index: 2;
   width: 38px;
   height: 38px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: rgba(8, 18, 32, 0.85);
+  background: rgba(8, 18, 32, 0.88);
   border: 2px solid var(--cy);
   box-shadow: 0 0 18px rgba(92, 200, 255, 0.7);
   overflow: hidden;
@@ -2024,8 +2059,8 @@ button:disabled {
 .beacon-star {
   display: none;
   position: absolute;
-  left: -10px;
-  top: -10px;
+  left: -29px;
+  top: -29px;
   width: 58px;
   height: 58px;
   border-radius: 50%;
@@ -2038,6 +2073,10 @@ button:disabled {
 }
 
 .beacon-card {
+  position: absolute;
+  left: 26px;
+  top: 0;
+  transform: translateY(-50%);
   display: flex;
   flex-direction: column;
   gap: 2px;
