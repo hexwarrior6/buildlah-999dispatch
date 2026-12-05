@@ -1,0 +1,27 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>游戏模块图解</title><style>
+*{box-sizing:border-box}body{margin:0;color:var(--foreground,#233744);font:15px/1.55 var(--font-sans,system-ui,sans-serif)}main{max-width:900px;margin:auto}nav{display:flex;gap:6px;margin:4px 0 15px;flex-wrap:wrap}button{font:inherit;color:inherit;background:transparent;border:1px solid var(--border,#9eb4bd);padding:6px 13px;border-radius:6px;cursor:pointer}button[aria-pressed=true]{color:var(--accent-foreground,inherit);background:var(--secondary,#dcecf1);border-color:var(--primary,#19718a);font-weight:700}h2{font-size:20px;margin:0 0 6px}p{margin:0 0 14px}h3{font-size:16px;margin:0 0 3px}.grid,.desk{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.desk{grid-template-columns:1fr 1.35fr 1fr}.box,.wide,.area{border:1px solid var(--border,#aabcc3);border-radius:8px;padding:12px}.wide{grid-column:1/-1}.core{border:2px solid var(--primary,#237b93)}.arrow{text-align:center;margin:5px;color:var(--foreground,#233744);font-size:14px}.tag{font:12px var(--font-mono,monospace);color:var(--muted-foreground,#52656f)}.future{border-style:dashed;margin-top:10px}.steps{padding-left:22px;margin:0 0 0 7px;border-left:2px solid var(--primary,#36798a)}.step{position:relative;margin:9px 0 13px}.step:before{content:'';position:absolute;left:-28px;top:8px;width:9px;height:9px;border:1px solid var(--primary,#267487);border-radius:50%;background:var(--card,#d7e7ee)}.area p,.box p,.wide p{margin:0}.map{background:var(--secondary,#e9f2f5)}[hidden]{display:none}button:focus-visible{outline:2px solid var(--primary,#237b93);outline-offset:2px}@media(max-width:520px){.desk,.grid{grid-template-columns:1fr}.box,.wide,.area{padding:9px}button{padding:5px 9px}}
+</style><main><nav aria-label="选择图解"><button aria-pressed="true" aria-controls="overview">全游戏模块</button><button aria-pressed="false" aria-controls="engine">拆开事件引擎</button><button aria-pressed="false" aria-controls="desk">看值班台</button></nav>
+<section id="overview"><h2>一次值班，由哪些模块协作？</h2><p>上方准备内容和输入，中间处理案件，结果回到地图、笔录和复盘。</p>
+<div class="grid"><div class="box"><h3>剧本与编制</h3>读入案件真相、角色可知线索、车组能力和班次排程。</div><div class="box"><h3>值班台与 NPC 通信</h3>玩家接听或派车；频道绑定说话对象，角色根据自己知道的事回答。</div></div>
+<div class="arrow">↓　剧本配置与玩家指令　↓</div>
+<div class="box"><h3>班次会话</h3>装配本班剧本和引擎，把接听、披露事实、派遣等操作送到统一命令入口。</div>
+<div class="arrow">↓</div><div class="box core"><h3>模拟内核 · 事件引擎</h3>持有游戏时钟、所有在办案件和车队状态。判断指令能否执行，计算到场、结案和分数。</div>
+<div class="arrow">↓　状态与结果　↓</div><div class="grid"><div class="box"><h3>界面与地图</h3>展示玩家已知事实、可用单位、车辆位置与结算结果。</div><div class="box"><h3>存档与恢复</h3>会话记录成功指令，在 IndexedDB 保存班次，读档时交给引擎重放。</div></div>
+<div class="area future"><b>后续模块</b>　实时语音与语义理解、道路寻路、跨班次生涯成长和云存档。当前班次用脚本话题与直线移动验证流程。</div></section>
+<section id="engine" hidden><h2>事件引擎怎样管一宗警情？</h2><p>以第一通大巴窑烟情为例。剧本里写的是固定事实，引擎管理的是这一次值班里的具体案件。</p>
+<div class="steps">
+<div class="step"><h3>生成与排程</h3>班次开始，时钟触发烟情，分配案件编号并放入来电队列。默认班次在第 0、28、57 个模拟秒接入三案。</div>
+<div class="step"><h3>接线与状态转换</h3>玩家手动接听，可以暂挂、恢复。引擎分别记录电话是否接通、案件是否已派车，这两个状态可以同时变化。</div>
+<div class="step"><h3>调查与知识披露</h3>玩家询问地点后，来电者说出 Maple Court 东侧大堂。引擎核对事实属于该角色，将地点加入玩家笔录，允许指派单位。</div>
+<div class="step"><h3>派遣与车队</h3>检查地点已知、车辆空闲，再占用车辆并计算行程。撤回时车辆在实际到达的位置释放，后续派遣由该位置出发。</div>
+<div class="step"><h3>时钟与现场处置</h3>处理车辆到场、处置完成和案件截止时间。这宗烟情需要消防车和救护车都到正确位置，才开始计算 9 秒现场工作时间。</div>
+<div class="step"><h3>结案、释放与评分</h3>完成处置后结案并释放车组；超时或提前交班也会产生相应结果。评分看响应时间、单位匹配、线索、资源使用、处置结果及是否接听。</div></div></section>
+<section id="desk" hidden><h2>玩家实际看到哪些区域？</h2><p>当前训练版在同一个值班页面完成整班操作；交班后，结算区在页面下方展开。</p>
+<div class="desk"><div class="wide"><b>顶部 · 班次状态</b>　游戏名称、模拟时间、脚本训练模式</div>
+<div class="area"><h3>左侧 · 车队</h3>呼号、车型、当前状态。空闲车可派遣，出勤车可撤回，途中显示预计到达时间。</div>
+<div class="area map"><h3>中央 · 新加坡地图</h3>本地底图、车组位置、已确认地点的在办警情。车辆标记随模拟时间更新。</div>
+<div class="area"><h3>右侧 · 来电与调查</h3>来电队列、选中案件、接听／暂挂／恢复、来电者开场白、可问话题与已知事实。</div>
+<div class="wide"><b>底部 · 班次操作</b>　推进 10 秒、交班、试麦、保存与读取，以及操作反馈。</div>
+<div class="wide"><b>交班后 · 复盘</b>　解决数、失败数、总分和逐案得分。可开始新班次。</div></div>
+<div class="area future"><b>后续页面规划</b>　生涯与局站管理用于跨班升级、车辆采购和人员训练；街景拟作为值班台中的地点核查工具。</div></section></main>
+<script>for(const b of document.querySelectorAll('button'))b.addEventListener('click',()=>{for(const a of document.querySelectorAll('button'))a.setAttribute('aria-pressed',String(a===b));for(const s of document.querySelectorAll('main>section'))s.hidden=s.id!==b.getAttribute('aria-controls')})</script></html>

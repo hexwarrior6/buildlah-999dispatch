@@ -1,24 +1,34 @@
-import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
+import {
+  defineConfig,
+  loadEnv,
+  type PreviewServer,
+  type ViteDevServer,
+} from 'vite';
+import { demoGateway } from './server/demo.mjs';
 
-export default defineConfig({
-  plugins: [react(), tailwindcss()],
-  server: {
-    port: 5173,
-    proxy: {
-      '/api': {
-        target: 'http://127.0.0.1:8080',
-        changeOrigin: true,
+export default defineConfig(({ mode }) => {
+  const gateway = demoGateway({
+    ...loadEnv(mode, process.cwd(), 'ELEVENLABS_'),
+    ...process.env,
+  });
+  function install(server: ViteDevServer | PreviewServer) {
+    server.middlewares.use((req, res, next) => {
+      if (req.url?.startsWith('/api/voice/demo/')) void gateway(req, res);
+      else next();
+    });
+  }
+  return {
+    plugins: [
+      {
+        name: 'local-demo-voice',
+        configureServer: install,
+        configurePreviewServer: install,
       },
-      '/ws': {
-        target: 'ws://127.0.0.1:8080',
-        ws: true,
-      },
+    ],
+    server: {
+      port: 5173,
+      strictPort: true,
+      proxy: { '/api/voice': 'http://127.0.0.1:5174' },
     },
-  },
-  build: {
-    outDir: 'dist',
-    emptyOutDir: true,
-  },
+  };
 });

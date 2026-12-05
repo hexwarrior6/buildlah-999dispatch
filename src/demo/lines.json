@@ -1,0 +1,51 @@
+{
+  "opening": [
+    "caller",
+    "Hello? There's smoke in the corridor. I'm downstairs. I don't know what to do."
+  ],
+  "location": [
+    "caller",
+    "Hang on. The sign says Maple Court. Toa Payoh. I'm by the east lobby."
+  ],
+  "breathing": [
+    "caller",
+    "My neighbour's right here. He's coughing. He can hardly catch his breath."
+  ],
+  "smoke": [
+    "caller",
+    "The smoke is spreading along the corridor. I can't see where it's coming from."
+  ],
+  "unknown": [
+    "caller",
+    "I don't know. I can tell you what I can see from here."
+  ],
+  "standby": [
+    "crew",
+    "Control, both units standing by."
+  ],
+  "needLocation": [
+    "crew",
+    "Control, where are we meeting the caller?"
+  ],
+  "clarify": [
+    "crew",
+    "Say again, Control. Do you want both units to move?"
+  ],
+  "rolling": [
+    "crew",
+    "Copy. Both units en route to Maple Court, east lobby."
+  ],
+  "progress": [
+    "crew",
+    "Control, we're already assigned to that call."
+  ],
+  "unavailable": ["crew", "Control, the full group isn't available. Check individual units."],
+  "complete": [
+    "crew",
+    "Control, both units on scene. We're with the caller."
+  ],
+  "medicalReadback": [
+    "crew",
+    "Copy. One patient short of breath. Fire Six and Medic Three en route, east lobby."
+  ]
+}
