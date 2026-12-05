@@ -79,9 +79,30 @@ export function createEventEngine(options: EngineOptions = {}): EventEngine {
   }
 
   function incidentView(incident: Incident): IncidentView {
-    const { id, status, call, createdAtMs, closedAtMs, failureReason, location, answered, scenario, knownFacts } = incident;
+    const { id, status, call, createdAtMs, closedAtMs, failureReason, location, answered, scenario, knownFacts, workEndsAtMs } = incident;
+    const deadlineAtMs = createdAtMs + scenario.truth.resolution.deadlineMs;
+    const remainingMs = isClosed(status) ? 0 : Math.max(0, deadlineAtMs - timeMs);
+    const workProgress =
+      workEndsAtMs !== undefined && !isClosed(status)
+        ? Math.min(1, Math.max(0, 1 - (workEndsAtMs - timeMs) / scenario.truth.resolution.workMs))
+        : undefined;
     return {
-      id, channel: scenario.channel, status, call, createdAtMs, closedAtMs, failureReason,
+      id,
+      scenarioId: scenario.id,
+      channel: scenario.channel,
+      kind: scenario.truth.kind,
+      priority: scenario.truth.priority,
+      callerName: scenario.caller.name,
+      callerPersonality: scenario.caller.personality,
+      status,
+      call,
+      createdAtMs,
+      deadlineAtMs,
+      remainingMs,
+      workProgress,
+      essentialFactCount: scenario.essentialFactIds.length,
+      closedAtMs,
+      failureReason,
       knowledge: {
         opening: answered ? scenario.caller.opening : undefined,
         location: location && copyLocation(location),

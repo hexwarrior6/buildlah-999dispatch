@@ -100,8 +100,9 @@ attachGeminiLiveUpgrade(server, process.env);
 
 server.listen(PORT, HOST, () => {
   const voice = resolveVoiceConfig(process.env);
+  const displayHost = HOST === '0.0.0.0' ? 'localhost' : HOST;
   console.log(
-    `[whats-your-emergency] Listening on http://${HOST}:${PORT} (voice provider: ${
+    `[whats-your-emergency] Listening on http://${displayHost}:${PORT} (voice provider: ${
       voice.provider ?? 'offline/scripted'
     })`,
   );

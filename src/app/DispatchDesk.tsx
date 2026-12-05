@@ -5,12 +5,58 @@ import { createShift } from '../session/shift';
 import type { Command } from '../session/commands';
 import { scriptedDialogue, type Utterance } from '../npc/conversation';
 import type { Channel } from '../communication/channel';
-
+import type { IncidentKind, IncidentView, Position } from '../simulation';
 import { VoiceChannel } from '../demo/VoiceChannel';
-import { DeskView, deskTabs, type DeskTab } from './DeskView';
 
 const SectorMap = lazy(() => import('../map/SectorMap'));
-const seconds = (ms: number) => Math.ceil(ms / 1000) + 's';
+
+const unitNames: Record<string, string> = {
+  police: 'Patrol Car',
+  traffic_police: 'Traffic Moto',
+  fire: 'Fire Engine',
+  ambulance: 'Ambulance',
+  red_rhino: 'Red Rhino',
+  rescue: 'Heavy Rescue',
+};
+
+const kindLabels: Record<IncidentKind, string> = {
+  fire: 'STRUCTURE FIRE',
+  medical: 'MEDICAL EMERGENCY',
+  traffic_accident: 'ROAD COLLISION',
+  crime: 'CRIME IN PROGRESS',
+  rescue: 'TECHNICAL RESCUE',
+  public_safety: 'PUBLIC DISTURBANCE',
+};
+
+const kindAdvice: Record<IncidentKind, string> = {
+  fire: 'SCDF FIRE & MEDICAL INTERVENTION LIKELY',
+  medical: 'SCDF AMBULANCE INTERVENTION NEEDED',
+  traffic_accident: 'TRAFFIC POLICE & AMBULANCE NEEDED',
+  crime: 'SPF PATROL INTERVENTION NEEDED',
+  rescue: 'SCDF RESCUE & RED RHINO NEEDED',
+  public_safety: 'SPF PATROL RESPONSE NEEDED',
+};
+
+const department = (type: string) =>
+  type.includes('police')
+    ? 'police'
+    : type === 'ambulance'
+      ? 'ambulance'
+      : 'fire';
+
+function formatCountdown(ms: number) {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${min}:${String(sec).padStart(2, '0')}`;
+}
+
+function gradeFor(score: number) {
+  if (score >= 90) return 'S';
+  if (score >= 78) return 'A';
+  if (score >= 60) return 'B';
+  return 'C';
+}
 
 function Icon({ name }: { name: string }) {
   return (
@@ -20,31 +66,32 @@ function Icon({ name }: { name: string }) {
   );
 }
 
-const unitNames: Record<string, string> = {
-  police: 'Patrol car',
-  traffic_police: 'Traffic motorcycle',
-  fire: 'Fire engine',
-  ambulance: 'Ambulance',
-  red_rhino: 'Light fire tender',
-  rescue: 'Heavy rescue truck',
-};
-const department = (type: string) =>
-  type.includes('police')
-    ? 'police'
-    : type === 'ambulance'
-      ? 'ambulance'
-      : 'fire';
+type CardTab = 'info' | 'dialogue' | 'onsite';
 
 export function DispatchDesk() {
   const handset = useRef<{ pickup(): void; stop(): void }>(null);
-  const [frameIncident, frameLocation] = useState(false);
   const [shiftKey, resetVoice] = useState(0);
   const [shift, setShift] = useState(createShift);
   const [world, setWorld] = useState(shift.snapshot);
   const [selection, select] = useState('');
-  const [message, notify] = useState('');
+  const [selectedUnit, selectUnit] = useState('');
+  const [cardOpen, setCardOpen] = useState(false);
+  const [cardTab, setCardTab] = useState<CardTab>('dialogue');
+  const [unitsDrawerOpen, setUnitsDrawerOpen] = useState(true);
+  const [incidentsDrawerOpen, setIncidentsDrawerOpen] = useState(true);
+  const [unitFilter, setUnitFilter] = useState('all');
+  const [rate, setRate] = useState(1); // Start running at 1x by default!
+  const [message, notify] = useState('Shift active. Stand by for 995 / 999 calls.');
   const [busy, setBusy] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [focusTarget, setFocusTarget] = useState<{
+    position: Position;
+    key: number;
+  } | null>(null);
+  const [unitBubbles, setUnitBubbles] = useState<Record<string, string>>({});
+  const bubbleTimers = useRef<Record<string, number>>({});
+  const knownLocationsRef = useRef(new Set<string>());
+
   useEffect(() => {
     const sync = () => setFullscreen(Boolean(document.fullscreenElement));
     sync();
@@ -60,74 +107,119 @@ export function DispatchDesk() {
       notify('Full screen is unavailable in this browser window.');
     }
   }
-  const current =
+
+  function showUnitBubble(unitId: string, text: string) {
+    setUnitBubbles((prev) => ({ ...prev, [unitId]: text }));
+    if (bubbleTimers.current[unitId]) {
+      window.clearTimeout(bubbleTimers.current[unitId]);
+    }
+    bubbleTimers.current[unitId] = window.setTimeout(() => {
+      setUnitBubbles((prev) => {
+        const next = { ...prev };
+        delete next[unitId];
+        return next;
+      });
+    }, 4500);
+  }
+
+  function flyTo(position: Position) {
+    setFocusTarget({ position, key: Date.now() + Math.random() });
+  }
+
+  const current: IncidentView | undefined =
     world.incidents.find((item) => item.id === selection) ?? world.incidents[0];
   const running = world.phase === 'running';
   const activeIncident =
     current && !['failed', 'resolved'].includes(current.status);
-  const [selectedUnit, selectUnit] = useState('');
-  const [view, setView] = useState<DeskTab>('Dispatch');
-  const [rate, setRate] = useState(0);
-  const [line, setLine] = useState(0);
+  const anyCallActive = world.incidents.some((inc) => inc.call === 'active');
+
+  // Tactical 0.2x slow-motion automatically during active emergency calls!
+  const effectiveRate = rate === 0 ? 0 : anyCallActive && rate === 1 ? 0.2 : rate;
+
   useEffect(() => {
-    if (!running || !rate || busy) return;
+    if (!running || effectiveRate === 0 || busy) return;
+    const tickMs = 125;
+    const simStepMs = Math.max(25, Math.round(tickMs * effectiveRate));
     const timer = window.setInterval(() => {
-      shift.submit({ type: 'advance', milliseconds: 125 * rate });
+      shift.submit({ type: 'advance', milliseconds: simStepMs });
       setWorld(shift.snapshot());
-    }, 125);
+    }, tickMs);
     return () => window.clearInterval(timer);
-  }, [shift, rate, running, busy]);
-  const [filter, setFilter] = useState('all');
+  }, [shift, effectiveRate, running, busy]);
+
+  // Auto-fly when an incident's location is newly confirmed
+  useEffect(() => {
+    for (const inc of world.incidents) {
+      if (inc.knowledge.location && !knownLocationsRef.current.has(inc.id)) {
+        knownLocationsRef.current.add(inc.id);
+        flyTo(inc.knowledge.location.position);
+        notify(`Location confirmed: ${inc.knowledge.location.label}`);
+      }
+    }
+  }, [world.incidents]);
+
   const unit =
     world.units.find((row) => row.id === selectedUnit) ?? world.units[0];
   const knownLocation = current?.knowledge.location;
-  const clock = new Date(Date.UTC(2025, 0, 13, 14, 27) + world.timeMs)
+  const clock = new Date(Date.UTC(2026, 11, 5, 14, 0) + world.timeMs)
     .toISOString()
     .slice(11, 19);
   const score = shift.debrief();
 
+  const queuedCalls = world.incidents.filter(
+    (inc) => inc.call === 'queued' && inc.closedAtMs === undefined,
+  );
+  const needsDispatchCalls = world.incidents.filter((inc) => {
+    if (inc.closedAtMs !== undefined || !inc.knowledge.location) return false;
+    const assigned = world.units.some(
+      (u) => u.status !== 'available' && u.incidentId === inc.id,
+    );
+    return !assigned;
+  });
+
   function send(command: Command) {
     const result = shift.submit(command);
-    notify(result.ok ? '' : result.error.message);
+    if (!result.ok) notify(result.error.message);
     setWorld(shift.snapshot());
     return result.ok;
   }
+
   async function speak(address: Channel, utterance: Utterance) {
     setBusy(true);
     const result = await shift.speak(address, utterance, scriptedDialogue);
     setBusy(false);
-    notify(result.message ?? '');
+    if (result.message) notify(result.message);
     setWorld(shift.snapshot());
   }
+
   function replace(next: ReturnType<typeof createShift>) {
     shift.closeChannel();
+    knownLocationsRef.current.clear();
     setShift(next);
-    frameLocation(false);
     resetVoice((key) => key + 1);
-    setRate(0);
-    setLine(0);
-    setView('Dispatch');
+    setRate(1);
     setWorld(next.snapshot());
     select('');
-    notify('');
+    setCardOpen(false);
+    notify('New shift started. Stand by for incoming calls.');
   }
+
   async function checkMic() {
     setBusy(true);
     try {
       const mic = await openMicrophone();
       try {
-        notify('Microphone ready. Input check complete.');
+        notify('Microphone ready. Live voice input verified.');
       } finally {
         mic.close();
       }
     } catch {
-      notify(
-        'Microphone unavailable. Check browser permissions and input device.',
-      );
+      notify('Microphone unavailable. Check browser permissions.');
     } finally {
       setBusy(false);
     }
   }
+
   async function persist(mode: 'save' | 'load') {
     setBusy(true);
     try {
@@ -145,464 +237,725 @@ export function DispatchDesk() {
     }
   }
 
-  function dispatch(id: string) {
-    if (current && knownLocation)
-      void speak(
-        { role: 'crew', incident: current.id, unit: id },
-        { text: 'Respond to ' + knownLocation.label, training: 'dispatch' },
-      );
+  function dispatchUnitTo(unitId: string, incident?: IncidentView) {
+    const target = incident ?? current;
+    if (!target || !target.knowledge.location) {
+      notify('Confirm the caller location before dispatching units.');
+      return;
+    }
+    const ok = send({ type: 'dispatch', incident: target.id, unit: unitId });
+    if (ok) {
+      const label = target.knowledge.location.label.split('·')[0].trim();
+      showUnitBubble(unitId, `En route to ${label}!`);
+      notify(`${unitId} dispatched to ${target.knowledge.location.label}.`);
+      if (rate === 0) setRate(1);
+    }
   }
 
-  const voiceCase = running && current && current.id === world.incidents[0]?.id;
-  const inConversation = voiceCase && current.call === 'active';
+  function openIncident(inc: IncidentView, tab?: CardTab) {
+    select(inc.id);
+    setCardOpen(true);
+    setIncidentsDrawerOpen(false);
+    if (tab) setCardTab(tab);
+    else if (inc.call === 'queued' || inc.call === 'active') setCardTab('dialogue');
+    else setCardTab('info');
+    if (inc.knowledge.location) flyTo(inc.knowledge.location.position);
+  }
+
+  function answerCall(inc: IncidentView) {
+    select(inc.id);
+    setCardOpen(true);
+    setIncidentsDrawerOpen(false);
+    setCardTab('dialogue');
+    if (inc.call === 'active') return;
+    if (send({ type: 'call', incident: inc.id, action: 'answer' })) {
+      notify(`Connected to ${inc.channel} caller (${inc.callerName}).`);
+      window.setTimeout(() => handset.current?.pickup(), 0);
+    }
+  }
+
+  const assignedUnits = current
+    ? world.units.filter(
+        (u) => u.status !== 'available' && u.incidentId === current.id,
+      )
+    : [];
+
+  const availableUnits = world.units.filter((u) => u.status === 'available');
+
   const notes = current && (
     <div className="case-notes">
       {current.knowledge.opening && (
-        <blockquote>{current.knowledge.opening}</blockquote>
+        <blockquote>“{current.knowledge.opening}”</blockquote>
       )}
-      {current.availableQuestions.map((q) => (
-        <button
-          className="question"
-          key={q.factId}
-          disabled={busy}
-          onClick={() =>
-            speak(
-              { role: 'caller', incident: current.id },
-              { text: q.prompt, training: { fact: q.factId } },
-            )
-          }
-        >
-          {q.prompt}
-        </button>
-      ))}
+      {current.availableQuestions.length > 0 && (
+        <div className="quick-questions">
+          {current.availableQuestions.map((q) => (
+            <button
+              className="question"
+              key={q.factId}
+              disabled={busy}
+              onClick={() =>
+                speak(
+                  { role: 'caller', incident: current.id },
+                  { text: q.prompt, training: { fact: q.factId } },
+                )
+              }
+            >
+              {q.prompt}
+            </button>
+          ))}
+        </div>
+      )}
       {current.knowledge.facts.map((f) => (
-        <p key={f.id}>{f.text}</p>
+        <p key={f.id} className="fact-item">
+          ✓ {f.text}
+        </p>
       ))}
     </div>
   );
 
   return (
-    <main>
-      <header className="topbar">
-        <div className="brand">
+    <main className="op-shell">
+      {/* TOP TACTICAL BAR */}
+      <header className="op-topbar">
+        <div className="op-brand">
           <img src="/art/dispatch-mark.svg" alt="" />
           <div>
-            <h1>What’s Your Emergency?</h1>
+            <h1>WHAT’S YOUR EMERGENCY?</h1>
+            <small>SINGAPORE 999 / 995 DISPATCH</small>
           </div>
         </div>
-        <nav aria-label="Desk panels">
-          {deskTabs.map(([tab, icon]) => (
-            <button
-              key={tab}
-              aria-pressed={view === tab}
-              onClick={() => setView(tab)}
-            >
-              <Icon name={icon} />
-              {tab}
-            </button>
-          ))}
-        </nav>
-        <div className="playback" aria-label="Playback speed">
-          {[0, 1, 2, 4].map((n) => (
-            <button
-              key={n}
-              disabled={!running}
-              aria-label={n === 0 ? 'Pause clock' : 'Play at ' + n + '×'}
-              aria-pressed={rate === n}
-              onClick={() => setRate(n)}
-            >
-              {n < 2 ? <Icon name={n === 0 ? 'pause' : 'play'} /> : n + '×'}
-            </button>
-          ))}
-          <button
-            disabled={busy || !running || rate !== 0}
-            aria-label="Advance 10s"
-            title="Advance 10 seconds while paused"
-            onClick={() => send({ type: 'advance', milliseconds: 10000 })}
-          >
-            +10s
-          </button>
+
+        <div className="op-ticker" role="status" aria-live="polite">
+          <Icon name="radio" />
+          <span>{message}</span>
         </div>
-        <div className="shift-clock">
-          <span>SHIFT TIME</span>
-          <b aria-label={clock}>
-            {clock.split('').map((character, index) => (
-              <span key={index} aria-hidden="true">
-                {character}
-              </span>
-            ))}
-          </b>
-        </div>
-        <button
-          className="fullscreen"
-          aria-label={fullscreen ? 'Exit full screen' : 'Enter full screen'}
-          title={fullscreen ? 'Exit full screen' : 'Enter full screen'}
-          onClick={toggleFullscreen}
-        >
-          <svg
-            className="icon"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            aria-hidden="true"
-          >
-            <path
-              d={
-                fullscreen
-                  ? 'M4 9h5V4m11 5h-5V4M4 15h5v5m11-5h-5v5'
-                  : 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5'
-              }
-            />
-          </svg>
-        </button>
-      </header>
-      <div className="workspace" id="desk">
-        <Suspense fallback={<p>Loading sector map…</p>}>
-          <SectorMap
-            world={world}
-            selected={unit.id}
-            onSelect={selectUnit}
-            frameIncident={frameIncident}
-          />
-        </Suspense>
-        {view !== 'Dispatch' && (
-          <DeskView
-            view={view}
-            world={world}
-            score={score}
-            close={() => setView('Dispatch')}
-            openUnit={(id) => {
-              selectUnit(id);
-              setFilter('all');
-              setView('Dispatch');
-            }}
-            openCall={(id) => {
-              select(id);
-              setLine(0);
-              setView('Dispatch');
-            }}
-          />
-        )}
-        <aside className="left-rail">
-          <section className="panel">
-            <h2>
-              <Icon name="follow" />
-              Selected unit
-            </h2>
-            <div className="identity">
-              <img
-                src={'/art/' + unit.type + '-portrait.webp'}
-                alt={unitNames[unit.type]}
-              />
-              <div>
-                <strong>{unit.id}</strong>
-                <small>{unitNames[unit.type]}</small>
-                <span className="state">{unit.status.replace('_', ' ')}</span>
-              </div>
-            </div>
-            <dl>
-              <div>
-                <dt>Agency</dt>
-                <dd>{unit.agency}</dd>
-              </div>
-              <div>
-                <dt>Base</dt>
-                <dd>{unit.base}</dd>
-              </div>
-              <div>
-                <dt>ETA</dt>
-                <dd>
-                  {unit.status === 'en_route' ? seconds(unit.etaMs) : '—'}
-                </dd>
-              </div>
-            </dl>
-          </section>
-          <section className="panel" id="units" tabIndex={-1}>
-            <h2>
-              <Icon name="units" />
-              Units <em>{world.units.length}</em>
-            </h2>
-            <div className="filters">
-              {['all', 'police', 'fire', 'ambulance'].map((group) => (
-                <button
-                  key={group}
-                  aria-label={'Filter ' + group}
-                  aria-pressed={filter === group}
-                  onClick={() => setFilter(group)}
-                >
-                  {group === 'all' ? (
-                    'All'
-                  ) : (
-                    <Icon name={group === 'ambulance' ? 'medical' : group} />
-                  )}
-                </button>
-              ))}
-            </div>
-            <div className="roster">
-              {world.units
-                .filter(
-                  (row) => filter === 'all' || department(row.type) === filter,
-                )
-                .map((row) => (
-                  <div
-                    className={
-                      'unit-row ' + (unit.id === row.id ? 'selected' : '')
-                    }
-                    key={row.id}
-                  >
-                    <button
-                      className="unit-select"
-                      onClick={() => selectUnit(row.id)}
-                    >
-                      <img src={'/art/' + row.type + '-portrait.webp'} alt="" />
-                      <span>
-                        <b>{row.id}</b>
-                        <small>{row.status.replace('_', ' ')}</small>
-                      </span>
-                    </button>
-                    {row.status === 'available' ? (
-                      <button
-                        className="send"
-                        aria-label={'Dispatch ' + row.id}
-                        disabled={
-                          busy || !running || !activeIncident || !knownLocation
-                        }
-                        onClick={() => dispatch(row.id)}
-                      >
-                        <Icon name="dispatch" />
-                      </button>
-                    ) : (
-                      <button
-                        className="send"
-                        aria-label={'Recall ' + row.id}
-                        disabled={busy || !running}
-                        onClick={() =>
-                          send({
-                            type: 'recall',
-                            unit: row.id,
-                            incident: row.incidentId,
-                          })
-                        }
-                      >
-                        <Icon name="reassign" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-            </div>
-          </section>
-        </aside>
-        <aside className="right-rail">
-          <section className="panel call-panel" aria-label="Core Channel">
-            <h2>
-              <Icon name="radio" />
-              Core Channel{' '}
-              <span>{current?.call.replaceAll('_', ' ') ?? 'Standby'}</span>
-            </h2>
-            <div className="call-queue" aria-label="Call queue">
-              <div className="filters" aria-label="Incident line">
-                {[0, 999, 995].map((n) => (
-                  <button
-                    key={n}
-                    aria-pressed={line === n}
-                    onClick={() => setLine(n)}
-                  >
-                    {n || 'All'}
-                  </button>
-                ))}
-              </div>
-              <div className="queue">
-                {world.incidents.map(
-                  (item, i) =>
-                    (!line || item.channel === line) && (
-                      <button
-                        key={item.id}
-                        aria-pressed={item === current}
-                        onClick={() => select(item.id)}
-                      >
-                        {item.knowledge.location ? (
-                          <span
-                            className="queue-waypoint"
-                            title="Confirmed location"
-                          >
-                            <Icon name="waypoint" />
-                          </span>
-                        ) : (
-                          <img src="/art/incident-unknown.webp" alt="" />
-                        )}
-                        <span>
-                          <b>Call {String(i + 1).padStart(3, '0')}</b>
-                          <small title={item.knowledge.location?.label}>
-                            {item.knowledge.location?.label ??
-                              'Location unconfirmed'}
-                          </small>
-                        </span>
-                        <i>{item.channel}</i>
-                      </button>
-                    ),
-                )}
-                {line !== 0 &&
-                  !world.incidents.some((c) => c.channel === line) && (
-                    <small className="empty-line">No calls on this line.</small>
-                  )}
-              </div>
-            </div>
-            {current ? (
-              <article
-                className={inConversation ? 'in-conversation' : undefined}
+
+        <div className="op-clock-cluster">
+          <div className="op-dial" title="Shift clock">
+            <span>{clock}</span>
+          </div>
+          <div className="op-speed" aria-label="Playback speed">
+            {([0, 1, 2, 4] as const).map((n) => (
+              <button
+                key={n}
+                type="button"
+                disabled={!running}
+                aria-label={n === 0 ? 'Pause clock' : 'Play at ' + n + '×'}
+                aria-pressed={rate === n}
+                onClick={() => setRate(n)}
               >
-                <button
-                  className="primary"
-                  disabled={
-                    busy ||
-                    !running ||
-                    !activeIncident ||
-                    current.call === 'ended'
-                  }
-                  onClick={() => {
-                    const hold = current.call === 'active';
-                    if (
-                      send({
-                        type: 'call',
-                        incident: current.id,
-                        action: hold ? 'hold' : 'answer',
-                      })
-                    ) {
-                      if (hold) handset.current?.stop();
-                      else handset.current?.pickup();
-                    }
-                  }}
-                >
-                  <Icon name="answer-call" />
-                  {current.call === 'active'
-                    ? 'Hold call'
-                    : current.call === 'held'
-                      ? 'Resume call'
-                      : current.call === 'ended' || !activeIncident
-                        ? 'Call closed'
-                        : 'Answer call'}
-                </button>
-                <div className="call-sheet">
-                  <h3>
-                    {current.channel} ·{' '}
-                    {current.knowledge.location?.label ??
-                      'Location unconfirmed'}
-                  </h3>
-                  {!current.knowledge.opening && current.call === 'queued' && (
-                    <p className="channel-idle">
-                      Incoming call. Answer to speak to the caller.
-                    </p>
-                  )}
-                  {!inConversation && notes}
-                </div>
-              </article>
-            ) : (
-              <p className="channel-idle">Waiting for an incoming call.</p>
+                {n === 0 ? '❚❚' : n === 1 ? '▶' : `${n}×`}
+              </button>
+            ))}
+            {rate === 0 && (
+              <button
+                type="button"
+                className="step-btn"
+                disabled={busy || !running}
+                title="Advance 10 seconds"
+                onClick={() => send({ type: 'advance', milliseconds: 10000 })}
+              >
+                +10s
+              </button>
             )}
-            {voiceCase && (
-              <VoiceChannel
-                handset={handset}
-                notes={notes}
-                key={shiftKey}
-                call={current}
-                units={world.units}
-                shift={shift}
-                refresh={() => {
-                  setWorld(shift.snapshot());
-                  frameLocation(true);
-                }}
-                startClock={() => setRate((r) => r || 1)}
-              />
-            )}
-          </section>
-        </aside>
-      </div>
-      <footer>
-        <div className="tools">
-          <button
-            disabled={
-              busy ||
-              !running ||
-              !activeIncident ||
-              !knownLocation ||
-              unit.status !== 'available'
-            }
-            onClick={() => dispatch(unit.id)}
-          >
-            <Icon name="dispatch" />
-            Dispatch unit
-          </button>
-          <button disabled={busy} onClick={checkMic}>
+          </div>
+          {anyCallActive && effectiveRate < 1 && effectiveRate > 0 && (
+            <span className="slowmo-badge" title="Tactical slow-motion during active call">
+              0.2× CALL
+            </span>
+          )}
+        </div>
+
+        <div className="op-actions">
+          <button type="button" disabled={busy} onClick={checkMic} title="Check microphone">
             <Icon name="mic" />
-            Check mic
+            Mic
           </button>
-          <button disabled={busy} onClick={() => persist('save')}>
-            <Icon name="report" />
-            Save shift
+          <button type="button" disabled={busy} onClick={() => persist('save')} title="Save shift">
+            Save
           </button>
-          <button disabled={busy} onClick={() => persist('load')}>
-            <Icon name="layers" />
-            Load shift
+          <button type="button" disabled={busy} onClick={() => persist('load')} title="Load shift">
+            Load
           </button>
           {running ? (
             <button
-              className="shift-action"
+              type="button"
+              className="danger-btn"
               disabled={busy}
               onClick={() => send({ type: 'finish' })}
             >
-              End shift
+              End Shift
             </button>
           ) : (
             <button
-              className="shift-action"
+              type="button"
+              className="primary-btn"
               disabled={busy}
               onClick={() => replace(createShift())}
             >
-              Start new shift
+              New Shift
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-only"
+            aria-label={fullscreen ? 'Exit full screen' : 'Enter full screen'}
+            onClick={toggleFullscreen}
+          >
+            {fullscreen ? '⤡' : '⤢'}
+          </button>
+        </div>
+      </header>
+
+      {/* FULLSCREEN TACTICAL MAP WORKSPACE */}
+      <div className="op-workspace" id="desk">
+        <Suspense fallback={<p className="map-loading">Loading Singapore tactical grid…</p>}>
+          <SectorMap
+            world={world}
+            selected={unit.id}
+            selectedIncident={cardOpen ? current?.id : undefined}
+            onSelect={(id) => {
+              selectUnit(id);
+              setUnitsDrawerOpen(true);
+              const found = world.units.find((u) => u.id === id);
+              if (found) flyTo(found.position);
+            }}
+            onSelectIncident={(id) => {
+              const inc = world.incidents.find((item) => item.id === id);
+              if (inc) openIncident(inc, 'info');
+            }}
+            focusTarget={focusTarget}
+            unitBubbles={unitBubbles}
+          />
+        </Suspense>
+
+        {/* TOP-LEFT COMPACT STATS HUD (911 Operator style) */}
+        <aside className="op-stats-card" aria-label="Shift statistics">
+          <div>
+            <span>RESOLVED</span>
+            <strong>{score.resolved}</strong>
+          </div>
+          <div>
+            <span>FAILED</span>
+            <strong className={score.failed > 0 ? 'bad' : ''}>{score.failed}</strong>
+          </div>
+          <div>
+            <span>SCORE</span>
+            <strong className="accent">{Math.round(score.total)}</strong>
+          </div>
+          <div className="fleet-mini">
+            {(['police', 'fire', 'ambulance'] as const).map((group) => {
+              const team = world.units.filter((r) => department(r.type) === group);
+              const avail = team.filter((r) => r.status === 'available').length;
+              return (
+                <span key={group} className={`dot-${group}`} title={`${group}: ${avail}/${team.length} ready`}>
+                  {group === 'police' ? 'P' : group === 'fire' ? 'F' : 'M'} {avail}/{team.length}
+                </span>
+              );
+            })}
+          </div>
+        </aside>
+
+        {/* BOTTOM-CENTER ALERT DOCK (Pulsing NEW CALL & NEW INCIDENT) */}
+        <div className="op-alert-dock">
+          {queuedCalls.length > 0 && (
+            <button
+              type="button"
+              className="alert-beacon call-beacon"
+              onClick={() => answerCall(queuedCalls[0])}
+            >
+              <span className="beacon-ring" aria-hidden="true" />
+              <span className="beacon-circle">
+                <Icon name="answer-call" />
+              </span>
+              <strong>
+                NEW CALL {queuedCalls.length > 1 ? `×${queuedCalls.length}` : ''}
+              </strong>
+            </button>
+          )}
+          {needsDispatchCalls.length > 0 && (
+            <button
+              type="button"
+              className="alert-beacon incident-alert"
+              onClick={() => openIncident(needsDispatchCalls[0], 'info')}
+            >
+              <span className="beacon-circle">!</span>
+              <strong>
+                DISPATCH NEEDED{' '}
+                {needsDispatchCalls.length > 1
+                  ? `×${needsDispatchCalls.length}`
+                  : ''}
+              </strong>
             </button>
           )}
         </div>
-        <div className="fleet-overview" aria-label="Available units">
-          {['police', 'fire', 'ambulance'].map((group) => {
-            const team = world.units.filter(
-              (row) => department(row.type) === group,
-            );
-            const available = team.filter(
-              (row) => row.status === 'available',
-            ).length;
-            return (
-              <span
-                key={group}
-                className={group}
-                title={`${group}: ${available} of ${team.length} available`}
-              >
-                <Icon name={group === 'ambulance' ? 'medical' : group} />
-                <span>{group}</span>
-                <strong>
-                  {available}/{team.length}
-                </strong>
-              </span>
-            );
-          })}
-        </div>
-        <span role="status">{message}</span>
-      </footer>
-      {!running && (
-        <section className="debrief panel">
-          <h2>Shift debrief</h2>
-          <p>
-            {score.resolved} resolved · {score.failed} failed · Score{' '}
-            {Math.round(score.total)}/100
-          </p>
-          <ul>
-            {score.incidentScores.map((row) => (
-              <li key={row.incidentId}>
-                {row.incidentId} · {Math.round(row.total)}/100
-              </li>
-            ))}
-          </ul>
+
+        {/* BOTTOM-LEFT COLLAPSIBLE UNITS DRAWER */}
+        <section
+          className={`op-drawer left ${unitsDrawerOpen ? 'open' : ''}`}
+          aria-label="Units drawer"
+        >
+          <button
+            type="button"
+            className="drawer-tab"
+            onClick={() => setUnitsDrawerOpen((v) => !v)}
+          >
+            <span>UNITS</span>
+            <em>
+              {availableUnits.length}/{world.units.length}
+            </em>
+          </button>
+          {unitsDrawerOpen && (
+            <div className="drawer-body">
+              <div className="drawer-filters">
+                {(['all', 'police', 'fire', 'ambulance'] as const).map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    aria-pressed={unitFilter === g}
+                    onClick={() => setUnitFilter(g)}
+                  >
+                    {g === 'all' ? 'ALL' : g === 'ambulance' ? 'MED' : g.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+              <div className="unit-list">
+                {world.units
+                  .filter(
+                    (row) => unitFilter === 'all' || department(row.type) === unitFilter,
+                  )
+                  .map((row) => {
+                    const dept = department(row.type);
+                    const isSelected = row.id === unit.id;
+                    return (
+                      <div
+                        key={row.id}
+                        className={`op-unit-row dept-${dept} ${isSelected ? 'selected' : ''}`}
+                      >
+                        <button
+                          type="button"
+                          className="op-unit-main"
+                          onClick={() => {
+                            selectUnit(row.id);
+                            flyTo(row.position);
+                          }}
+                        >
+                          <span className={`dept-badge dept-${dept}`}>
+                            <img src={'/art/' + row.type + '-portrait.webp'} alt="" />
+                          </span>
+                          <span className="op-unit-info">
+                            <b>
+                              {row.id} <small>{unitNames[row.type]}</small>
+                            </b>
+                            <em className={`status-${row.status}`}>
+                              {row.status === 'available'
+                                ? 'READY'
+                                : row.status === 'en_route'
+                                  ? `ON WAY · ${Math.ceil(row.etaMs / 1000)}s`
+                                  : 'ON SITE'}
+                            </em>
+                          </span>
+                        </button>
+                        {row.status === 'available' ? (
+                          <button
+                            type="button"
+                            className="op-unit-act send"
+                            disabled={busy || !running || !activeIncident || !knownLocation}
+                            title={
+                              !knownLocation
+                                ? 'Confirm incident location first'
+                                : `Dispatch ${row.id}`
+                            }
+                            onClick={() => dispatchUnitTo(row.id)}
+                          >
+                            SEND
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="op-unit-act recall"
+                            disabled={busy || !running}
+                            onClick={() =>
+                              send({
+                                type: 'recall',
+                                unit: row.id,
+                                incident: row.incidentId,
+                              })
+                            }
+                          >
+                            RECALL
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
         </section>
+
+        {/* BOTTOM-RIGHT COLLAPSIBLE INCIDENTS DRAWER */}
+        <section
+          className={`op-drawer right ${incidentsDrawerOpen ? 'open' : ''}`}
+          aria-label="Incidents drawer"
+        >
+          <button
+            type="button"
+            className="drawer-tab"
+            onClick={() =>
+              setIncidentsDrawerOpen((v) => {
+                if (!v) setCardOpen(false);
+                return !v;
+              })
+            }
+          >
+            <span>INCIDENTS</span>
+            <em>{world.incidents.length}</em>
+          </button>
+          {incidentsDrawerOpen && (
+            <div className="drawer-body">
+              <div className="incident-list">
+                {world.incidents.map((item, i) => {
+                  const closed = item.closedAtMs !== undefined;
+                  const urgent = !closed && item.remainingMs <= 40000;
+                  return (
+                    <button
+                      type="button"
+                      key={item.id}
+                      className={`op-inc-row kind-${item.kind} ${
+                        cardOpen && item.id === current?.id ? 'selected' : ''
+                      } ${closed ? 'closed' : ''}`}
+                      onClick={() => openIncident(item)}
+                    >
+                      <span className="inc-chan">{item.channel}</span>
+                      <span className="inc-meta">
+                        <b>
+                          {item.knowledge.location?.label ??
+                            `Call ${String(i + 1).padStart(2, '0')} · Unconfirmed`}
+                        </b>
+                        <small>{item.status.replaceAll('_', ' ')}</small>
+                      </span>
+                      <span className={`inc-time ${urgent ? 'urgent' : ''}`}>
+                        {closed
+                          ? item.status === 'resolved'
+                            ? 'DONE'
+                            : 'FAIL'
+                          : formatCountdown(item.remainingMs)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* RIGHT-SIDE FLOATING INCIDENT / INCOMING CALL CARD (INFO | DIALOGUE | ON SITE) */}
+        {cardOpen && current && (
+          <aside className="op-incident-card" aria-label="Active incident panel">
+            <div className="op-panel-head">
+              <span>{cardTab === 'dialogue' ? 'LIVE DISPATCH CHANNEL' : cardTab === 'info' ? 'INCIDENT INTEL' : 'ON-SCENE COMMAND'}</span>
+              <button
+                type="button"
+                className="card-close"
+                aria-label="Close incident card"
+                onClick={() => setCardOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="card-tabs">
+              {(['info', 'dialogue', 'onsite'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  aria-pressed={cardTab === t}
+                  onClick={() => setCardTab(t)}
+                >
+                  {t === 'info'
+                    ? 'INFO'
+                    : t === 'dialogue'
+                      ? 'DIALOGUE'
+                      : `ON SITE (${assignedUnits.length})`}
+                </button>
+              ))}
+            </div>
+
+            <div className="card-header">
+              <div>
+                <span className={`chan-pill ch-${current.channel}`}>
+                  {current.channel} LINE
+                </span>
+                <h2>
+                  {current.call === 'queued'
+                    ? 'INCOMING EMERGENCY CALL'
+                    : kindLabels[current.kind]}
+                </h2>
+              </div>
+              {current.closedAtMs === undefined && (
+                <div
+                  className={`card-timer ${
+                    current.remainingMs <= 40000 ? 'urgent' : ''
+                  }`}
+                >
+                  <small>TIME LEFT</small>
+                  <b>{formatCountdown(current.remainingMs)}</b>
+                </div>
+              )}
+            </div>
+
+            {cardTab === 'dialogue' && (
+              <div className="card-body dialogue-body">
+                <div className="call-controls">
+                  <button
+                    type="button"
+                    className={
+                      current.call === 'active' ? 'hold-btn' : 'answer-btn'
+                    }
+                    disabled={
+                      busy ||
+                      !running ||
+                      !activeIncident ||
+                      current.call === 'ended'
+                    }
+                    onClick={() => {
+                      const hold = current.call === 'active';
+                      if (
+                        send({
+                          type: 'call',
+                          incident: current.id,
+                          action: hold ? 'hold' : 'answer',
+                        })
+                      ) {
+                        if (hold) handset.current?.stop();
+                        else handset.current?.pickup();
+                      }
+                    }}
+                  >
+                    <Icon name="answer-call" />
+                    {current.call === 'active'
+                      ? 'Hold Call'
+                      : current.call === 'held'
+                        ? 'Resume Call'
+                        : current.call === 'ended' || !activeIncident
+                          ? 'Call Ended'
+                          : 'Answer Call'}
+                  </button>
+                  <span className="fact-progress">
+                    Intel {current.knowledge.facts.length}/{current.essentialFactCount}
+                  </span>
+                </div>
+
+                <VoiceChannel
+                  handset={handset}
+                  notes={notes}
+                  key={`${shiftKey}-${current.id}`}
+                  call={current}
+                  units={world.units}
+                  shift={shift}
+                  refresh={() => setWorld(shift.snapshot())}
+                  startClock={() => setRate((r) => r || 1)}
+                />
+              </div>
+            )}
+
+            {cardTab === 'info' && (
+              <div className="card-body info-body">
+                <div className={`intervention-banner kind-${current.kind}`}>
+                  {kindAdvice[current.kind]}
+                </div>
+
+                <div className="address-box">
+                  <small>CONFIRMED ADDRESS</small>
+                  {current.knowledge.location ? (
+                    <strong>{current.knowledge.location.label}</strong>
+                  ) : (
+                    <p className="unconfirmed">
+                      Location unconfirmed — switch to <b>DIALOGUE</b> and ask
+                      the caller where they are.
+                    </p>
+                  )}
+                </div>
+
+                <div className="intel-checklist">
+                  <small>
+                    VERIFIED INTEL ({current.knowledge.facts.length}/
+                    {current.essentialFactCount})
+                  </small>
+                  {current.knowledge.facts.length === 0 ? (
+                    <p className="muted">No facts confirmed yet.</p>
+                  ) : (
+                    <ul>
+                      {current.knowledge.facts.map((f) => (
+                        <li key={f.id}>✓ {f.text}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                <div className="quick-dispatch">
+                  <small>QUICK DISPATCH</small>
+                  {!knownLocation ? (
+                    <p className="muted">
+                      Verify location first to unlock unit dispatch.
+                    </p>
+                  ) : (
+                    <div className="quick-dispatch-grid">
+                      {availableUnits.slice(0, 6).map((u) => (
+                        <button
+                          key={u.id}
+                          type="button"
+                          className={`qd-btn dept-${department(u.type)}`}
+                          disabled={busy || !running || !activeIncident}
+                          onClick={() => dispatchUnitTo(u.id, current)}
+                        >
+                          <b>{u.id}</b>
+                          <span>{unitNames[u.type]}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {cardTab === 'onsite' && (
+              <div className="card-body onsite-body">
+                {current.workProgress !== undefined && (
+                  <div className="work-progress-box">
+                    <div className="wp-head">
+                      <span>ON-SCENE RESOLUTION</span>
+                      <b>{Math.round(current.workProgress * 100)}%</b>
+                    </div>
+                    <div className="wp-track">
+                      <span
+                        style={{
+                          width: `${Math.round(current.workProgress * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {assignedUnits.length === 0 ? (
+                  <p className="muted">
+                    No units assigned yet. Dispatch crews from INFO or the UNITS
+                    drawer.
+                  </p>
+                ) : (
+                  <div className="assigned-list">
+                    {assignedUnits.map((u) => (
+                      <div key={u.id} className={`assigned-row dept-${department(u.type)}`}>
+                        <div>
+                          <b>
+                            {u.id} · {unitNames[u.type]}
+                          </b>
+                          <small>
+                            {u.status === 'en_route'
+                              ? `En route · ETA ${Math.ceil(u.etaMs / 1000)}s`
+                              : 'On scene — handling incident'}
+                          </small>
+                        </div>
+                        <button
+                          type="button"
+                          className="op-unit-act recall"
+                          disabled={busy || !running}
+                          onClick={() =>
+                            send({
+                              type: 'recall',
+                              unit: u.id,
+                              incident: current.id,
+                            })
+                          }
+                        >
+                          Recall
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </aside>
+        )}
+      </div>
+
+      {/* SHIFT DEBRIEF MODAL */}
+      {!running && (
+        <div className="op-debrief-backdrop" role="dialog" aria-modal="true">
+          <section className="op-debrief-modal">
+            <header>
+              <div>
+                <small>SHIFT COMPLETE</small>
+                <h2>OPERATOR EVALUATION</h2>
+              </div>
+              <div className={`grade-badge grade-${gradeFor(score.total)}`}>
+                {gradeFor(score.total)}
+              </div>
+            </header>
+
+            <div className="debrief-summary">
+              <div>
+                <span>TOTAL SCORE</span>
+                <strong>{Math.round(score.total)} / 100</strong>
+              </div>
+              <div>
+                <span>RESOLVED</span>
+                <strong className="good">{score.resolved}</strong>
+              </div>
+              <div>
+                <span>FAILED</span>
+                <strong className={score.failed > 0 ? 'bad' : ''}>
+                  {score.failed}
+                </strong>
+              </div>
+              <div>
+                <span>PENDING</span>
+                <strong>{score.pending}</strong>
+              </div>
+            </div>
+
+            <div className="debrief-incidents">
+              {score.incidentScores.map((row) => (
+                <div key={row.incidentId} className="debrief-row">
+                  <div className="debrief-row-head">
+                    <b>{row.incidentId}</b>
+                    <span>{Math.round(row.total)} / 100</span>
+                  </div>
+                  <div className="debrief-bars">
+                    {(
+                      [
+                        ['Response', row.points.responseTime, 25],
+                        ['Dispatch', row.points.dispatchAccuracy, 20],
+                        ['Intel', row.points.informationGathering, 15],
+                        ['Resources', row.points.resourceManagement, 10],
+                        ['Resolution', row.points.resolution, 25],
+                      ] as const
+                    ).map(([label, val, max]) => (
+                      <div key={label} className="mini-bar">
+                        <span>{label}</span>
+                        <div>
+                          <i style={{ width: `${Math.round((val / max) * 100)}%` }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <footer>
+              <button
+                type="button"
+                className="primary-btn large"
+                onClick={() => replace(createShift())}
+              >
+                Start New Shift
+              </button>
+            </footer>
+          </section>
+        </div>
       )}
     </main>
   );

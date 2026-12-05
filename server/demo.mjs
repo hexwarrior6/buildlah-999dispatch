@@ -2,12 +2,73 @@ import { readFileSync } from 'node:fs';
 import { GoogleGenAI } from '@google/genai';
 import {
   DEFAULT_GEMINI_TEXT_MODEL,
+  DEFAULT_GEMINI_TTS_MODEL,
   DEFAULT_GEMINI_VOICE_NAME,
   DEMO_INTENTS,
   isAllowedOrigin,
   normalizeIntentLabel,
   resolveVoiceConfig,
 } from './voiceProviders.mjs';
+
+function pcmToWav(pcmBuffer, sampleRate = 24000) {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcmBuffer.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcmBuffer.length, 40);
+  return Buffer.concat([header, pcmBuffer]);
+}
+
+async function synthesizeWithGemini(ai, model, text, voiceName) {
+  try {
+    const response = await ai.models.generateContent({
+      model,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `Read this brief Singapore emergency radio transmission clearly and concisely in character: ${text}`,
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName },
+          },
+        },
+      },
+    });
+    const parts = response?.candidates?.[0]?.content?.parts || [];
+    for (const part of parts) {
+      if (part.inlineData?.data) {
+        const raw = Buffer.from(part.inlineData.data, 'base64');
+        const mime = part.inlineData.mimeType || 'audio/L16;rate=24000';
+        if (mime.includes('wav') || mime.includes('mpeg') || mime.includes('ogg')) {
+          return { buffer: raw, mimeType: mime };
+        }
+        const rateMatch = /rate=(\d+)/.exec(mime);
+        const rate = rateMatch ? Number(rateMatch[1]) : 24000;
+        return { buffer: pcmToWav(raw, rate), mimeType: 'audio/wav' };
+      }
+    }
+  } catch {
+    // Graceful fallback when TTS model is unavailable or mocked
+  }
+  return null;
+}
 
 const lines = JSON.parse(
   readFileSync(new URL('../src/demo/lines.json', import.meta.url), 'utf8'),
@@ -285,11 +346,31 @@ export function demoGateway(
 
       if (route.endsWith('/clip')) {
         if (!Object.hasOwn(lines, input?.line)) return send(400, {});
-        if (config.provider === 'gemini') {
-          res.writeHead(204, { 'cache-control': 'no-store' });
-          return res.end();
-        }
         const [role, text] = lines[input.line];
+        if (config.provider === 'gemini') {
+          const cacheKey = 'gemini:' + input.line;
+          if (!clips.has(cacheKey)) {
+            const ttsModel = env.GEMINI_TTS_MODEL || DEFAULT_GEMINI_TTS_MODEL;
+            const voice = role === 'crew' ? 'Charon' : env.GEMINI_VOICE_NAME || DEFAULT_GEMINI_VOICE_NAME;
+            const synth = await synthesizeWithGemini(
+              getGeminiClient(),
+              ttsModel,
+              text,
+              voice,
+            );
+            if (!synth) {
+              res.writeHead(204, { 'cache-control': 'no-store' });
+              return res.end();
+            }
+            clips.set(cacheKey, synth);
+          }
+          const clipData = clips.get(cacheKey);
+          res.writeHead(200, {
+            'content-type': clipData.mimeType,
+            'cache-control': 'private, max-age=3600',
+          });
+          return res.end(clipData.buffer);
+        }
         if (!clips.has(input.line)) {
           const response = await upstream('text-to-speech/' + voices[role], {
             method: 'POST',

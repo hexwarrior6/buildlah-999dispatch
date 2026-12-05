@@ -5,6 +5,7 @@ import {
   DEFAULT_GEMINI_LIVE_MODEL,
   DEFAULT_GEMINI_VOICE_NAME,
   buildCallerSystemPrompt,
+  getScenarioProfile,
   isAllowedOrigin,
 } from './voiceProviders.mjs';
 
@@ -72,8 +73,11 @@ export function attachGeminiLiveSession(
         return;
       }
 
+      const profile = getScenarioProfile(msg.scenarioId);
+      const validFacts = new Set(profile.factIds);
+      const sessionVoice = profile.voice || voiceName;
       const known = Array.isArray(msg.known)
-        ? msg.known.filter((id) => VALID_FACT_IDS.has(id))
+        ? msg.known.filter((id) => validFacts.has(id))
         : [];
       const history = typeof msg.history === 'string' ? msg.history : '';
       const resume = Boolean(msg.resume);
@@ -81,13 +85,13 @@ export function attachGeminiLiveSession(
       const recordFactTool = {
         name: 'record_fact',
         description:
-          'Silently record a critical emergency fact as soon as you disclose it to the 995 operator.',
+          'Silently record a critical emergency fact as soon as you disclose it to the emergency operator.',
         parameters: {
           type: Type.OBJECT,
           properties: {
             fact_id: {
               type: Type.STRING,
-              enum: ['location', 'smoke', 'breathing'],
+              enum: profile.factIds,
               description: 'Which fact was just disclosed.',
             },
           },
@@ -103,12 +107,20 @@ export function attachGeminiLiveSession(
           config: {
             responseModalities: [Modality.AUDIO],
             systemInstruction: {
-              parts: [{ text: buildCallerSystemPrompt({ known, history }) }],
+              parts: [
+                {
+                  text: buildCallerSystemPrompt({
+                    scenarioId: msg.scenarioId,
+                    known,
+                    history,
+                  }),
+                },
+              ],
             },
             speechConfig: {
               voiceConfig: {
                 prebuiltVoiceConfig: {
-                  voiceName,
+                  voiceName: sessionVoice,
                 },
               },
             },
@@ -122,7 +134,7 @@ export function attachGeminiLiveSession(
                 type: 'status',
                 status: 'connected',
                 model,
-                voice: voiceName,
+                voice: sessionVoice,
               });
             },
             onmessage: (response) => {
@@ -171,7 +183,7 @@ export function attachGeminiLiveSession(
                 for (const call of response.toolCall.functionCalls) {
                   if (call.name === 'record_fact') {
                     const factId = String(call.args?.fact_id || '');
-                    const ok = VALID_FACT_IDS.has(factId);
+                    const ok = validFacts.has(factId);
                     if (ok) {
                       sendToClient({ type: 'fact', factId });
                     }
@@ -221,8 +233,8 @@ export function attachGeminiLiveSession(
                 parts: [
                   {
                     text:
-                      '[995 emergency line connected. Speak your opening plea naturally and out of breath, similar to: "' +
-                      lines.opening[1] +
+                      `[${profile.channel} emergency line connected. Speak your opening plea naturally and urgently, similar to: "` +
+                      (profile.opening || lines.opening[1]) +
                       '"]',
                   },
                 ],

@@ -5,6 +5,8 @@ import lines from './lines.json';
 
 type Options = {
   signal: AbortSignal;
+  scenarioId: string;
+  factIds: string[];
   resume: boolean;
   history: string;
   known: string[];
@@ -94,10 +96,13 @@ export async function liveCaller(options: Options) {
   );
   signal.addEventListener('abort', close, { once: true });
 
+  const allowedFacts = new Set(
+    options.factIds.length ? options.factIds : ['location', 'smoke', 'breathing'],
+  );
   const learn = (id: string, requireOperatorSpeech = true) => {
     if (
       (requireOperatorSpeech && !operatorSpoke) ||
-      !['location', 'smoke', 'breathing'].includes(id)
+      !allowedFacts.has(id)
     )
       return false;
     if (!learned.has(id) && !options.fact(id)) return false;
@@ -177,6 +182,7 @@ export async function liveCaller(options: Options) {
       ws.onopen = () =>
         send({
           type: 'start',
+          scenarioId: options.scenarioId,
           resume: options.resume,
           known: options.known,
           history: options.history,

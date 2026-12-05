@@ -40,6 +40,9 @@ export function VoiceChannel({
   notes: ReactNode;
   handset: Ref<{ pickup(): void; stop(): void }>;
 }) {
+  const callerName = call.callerName || 'Caller';
+  const openingText = call.knowledge.opening || lines.opening[1];
+  const isFirstCase = call.scenarioId === 'toa-payoh-fire';
   const answered = call.call === 'active';
   const resolved = call.status === 'resolved';
   const [notesOpen, showNotes] = useState(false);
@@ -49,7 +52,7 @@ export function VoiceChannel({
   const [muted, mute] = useState(false);
   const [entries, setEntries] = useState<Entry[]>(() =>
     answered
-      ? [{ who: names.caller, channel: 'caller', text: lines.opening[1] }]
+      ? [{ who: callerName, channel: 'caller', text: openingText }]
       : [],
   );
 
@@ -87,7 +90,7 @@ export function VoiceChannel({
     if (answered && !live && !entries.some((e) => e.channel === 'caller')) {
       setEntries((old) => [
         ...old,
-        { who: names.caller, channel: 'caller', text: lines.opening[1] },
+        { who: callerName, channel: 'caller', text: openingText },
       ]);
     }
   }, [answered, live]);
@@ -128,9 +131,18 @@ export function VoiceChannel({
     const controller = new AbortController();
     turn.current = controller;
     setStage('connecting');
-    const current = shift.snapshot().incidents[0];
+    const current =
+      shift.snapshot().incidents.find((inc) => inc.id === call.id) ?? call;
+    const factIds = [
+      ...new Set([
+        ...current.knowledge.facts.map((f) => f.id),
+        ...current.availableQuestions.map((q) => q.factId),
+      ]),
+    ];
     const options = {
       signal: controller.signal,
+      scenarioId: current.scenarioId,
+      factIds,
       resume,
       known: current.knowledge.facts.map((f) => f.id),
       history: entries
@@ -142,7 +154,7 @@ export function VoiceChannel({
       transcript: (operator: boolean, text: string) =>
         setEntries((old) => [
           ...old,
-          { who: operator ? 'Control' : names.caller, channel: 'caller', text },
+          { who: operator ? 'Control' : callerName, channel: 'caller', text },
         ]),
       fact: (id: string) => {
         const result = shift.submit({
@@ -183,11 +195,35 @@ export function VoiceChannel({
       connectCaller(entries.some((e) => e.channel === 'caller'));
   }
   function respond(intent: string, text: string) {
+    if (!isFirstCase && channel === 'caller') {
+      const result = shift.submit({
+        type: 'disclose',
+        incident: call.id,
+        fact: intent,
+      });
+      if (result.ok) {
+        const updated = shift
+          .snapshot()
+          .incidents.find((inc) => inc.id === call.id);
+        const disclosed = updated?.knowledge.facts.find((f) => f.id === intent);
+        setEntries((old) => [
+          ...old,
+          { who: 'Control', text, channel },
+          {
+            who: callerName,
+            text: disclosed?.text ?? 'Confirmed.',
+            channel,
+          },
+        ]);
+        refresh();
+      }
+      return;
+    }
     const line = respondToCase(shift, call.id, channel, intent, text);
     setEntries((old) => [
       ...old,
       { who: 'Control', text, channel },
-      { who: names[channel], text: lines[line][1], channel },
+      { who: channel === 'caller' ? callerName : names.crew, text: lines[line][1], channel },
     ]);
     refresh();
     if (line === 'rolling' || line === 'medicalReadback') startClock();
@@ -328,7 +364,9 @@ export function VoiceChannel({
                   tune(c);
                 }}
               >
-                {c === 'caller' ? '995 · Caller' : 'Radio · F-06/M-03'}
+                {c === 'caller'
+                  ? `${call.channel} · ${callerName}`
+                  : 'Radio · Units'}
               </button>
             ))}
             <button
@@ -406,7 +444,18 @@ export function VoiceChannel({
                   ))}
                 </div>
               )}
-              {live && <span role="status">{status}</span>}
+              {live && (
+                <div className="voice-status-bar" role="status">
+                  {stage === 'listening' && (
+                    <span className="voice-wave" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                  )}
+                  <span>{status}</span>
+                </div>
+              )}
               <div className="voice-actions">
                 {inputOptions}
                 {live && channel === 'caller' && stage === 'idle' && (

@@ -15,7 +15,81 @@ export const DEMO_INTENTS = {
 
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-3.8-live';
 export const DEFAULT_GEMINI_TEXT_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_TTS_MODEL = 'gemini-2.5-flash-preview-tts';
 export const DEFAULT_GEMINI_VOICE_NAME = 'Kore';
+
+export const SCENARIO_PROFILES = {
+  'toa-payoh-fire': {
+    callerName: 'Nur Aina',
+    channel: '995',
+    voice: 'Kore',
+    opening: 'Please hurry — there is smoke coming out into the corridor!',
+    factIds: ['location', 'smoke', 'breathing'],
+    persona:
+      'You are Nur Aina, a worried neighbour calling 995 in a fictional Singapore dispatch game. Speak natural English. Stay in character; never act as the operator. Answer one question at a time. Be frightened but intelligible. Hesitate slightly when checking the building sign. Admit what you do not know.',
+    factsPrompt:
+      'You only see smoke spreading into the corridor, cannot see its source, are at Maple Court in Toa Payoh by the east lobby, and your neighbour is struggling to breathe. Do not invent a street number, injury, cause or response. If asked the location, give Maple Court in Toa Payoh and the east lobby together.',
+  },
+  'tampines-collapse': {
+    callerName: 'Dev Shah',
+    channel: '995',
+    voice: 'Puck',
+    opening: 'Hello 995? A passenger just collapsed near the station exit!',
+    factIds: ['location', 'condition'],
+    persona:
+      'You are Dev Shah, an MRT station attendant calling 995 in a fictional Singapore dispatch game. Speak clear, urgent but composed English. Stay in character; never act as the operator. Answer one question at a time and admit what you cannot diagnose.',
+    factsPrompt:
+      'You are at East Junction in Tampines, right beside the fare gates. The passenger is awake and breathing, but too weak to stand up. You do not know their medical history. Do not invent details.',
+  },
+  'paya-lebar-collision': {
+    callerName: 'Marcus Lim',
+    channel: '999',
+    voice: 'Fenrir',
+    opening: 'Two cars just crashed right in front of me — please send help!',
+    factIds: ['location', 'injury'],
+    persona:
+      'You are Marcus Lim, a passing cyclist calling 999 in a fictional Singapore dispatch game. Speak breathless, urgent English. Stay in character; never act as the operator. Answer one question at a time.',
+    factsPrompt:
+      'The collision happened at Fern Link in Paya Lebar, right near the pedestrian crossing. One driver appears injured and is still inside the car. You did not see who caused the crash and do not see any fire. Do not invent extra details.',
+  },
+  'queenstown-break-in': {
+    callerName: 'Sarah Tan',
+    channel: '999',
+    voice: 'Aoede',
+    opening: 'I heard glass shatter in the shop next door — someone broke in!',
+    factIds: ['location', 'sighting'],
+    persona:
+      'You are Sarah Tan, a nervous shopkeeper calling 999 in a fictional Singapore dispatch game. Speak quietly and nervously in natural English. Stay in character; never act as the operator.',
+    factsPrompt:
+      'The shop is at Willow Court in Queenstown, beside the loading bay. You saw a silhouette inside after closing, and you are keeping your distance. You do not know if they have a weapon or if they already left.',
+  },
+  'bishan-lift-rescue': {
+    callerName: 'Adam Lee',
+    channel: '995',
+    voice: 'Charon',
+    opening: 'Two residents are stuck inside our lift and the doors will not open.',
+    factIds: ['location', 'occupants'],
+    persona:
+      'You are Adam Lee, a calm building concierge calling 995 in a fictional Singapore dispatch game. Speak steady, professional English. Stay in character; never act as the operator.',
+    factsPrompt:
+      'You are at Orchard Fern Residences in Bishan, Block B. Both residents are conscious and talking to you through the lift intercom. You do not know the technical cause of the lift failure.',
+  },
+  'jurong-disturbance': {
+    callerName: 'Mei Tan',
+    channel: '999',
+    voice: 'Leda',
+    opening: 'There is a loud argument stopping service in our food hall.',
+    factIds: ['location', 'situation'],
+    persona:
+      'You are Mei Tan, a market supervisor calling 999 in a fictional Singapore dispatch game. Speak brisk, firm English. Stay in character; never act as the operator.',
+    factsPrompt:
+      'You are at Lantern Market in Jurong East, west entrance. Two people are arguing loudly and blocking the central aisle, though nobody appears physically hurt yet.',
+  },
+};
+
+export function getScenarioProfile(scenarioId) {
+  return SCENARIO_PROFILES[scenarioId] ?? SCENARIO_PROFILES['toa-payoh-fire'];
+}
 
 export function resolveVoiceConfig(env = {}, requestedProvider) {
   const availableProviders = [];
@@ -59,7 +133,7 @@ export function isAllowedOrigin(headers, env = {}) {
 
   if (
     !allowRemote &&
-    !/^((localhost|127\.0\.0\.1|\[::1\])(:\d+)?)$/.test(host)
+    !/^((localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?)$/.test(host)
   ) {
     return false;
   }
@@ -79,12 +153,17 @@ export function isAllowedOrigin(headers, env = {}) {
   return true;
 }
 
-export function buildCallerSystemPrompt({ known = [], history = '' } = {}) {
+export function buildCallerSystemPrompt({
+  scenarioId = 'toa-payoh-fire',
+  known = [],
+  history = '',
+} = {}) {
+  const profile = getScenarioProfile(scenarioId);
   const recorded = Array.isArray(known) ? known.filter(Boolean) : [];
   return [
-    'You are Nur Aina, a worried neighbour calling 995 in a fictional Singapore dispatch game. Speak natural English. Stay in character; never act as the operator. Answer one question at a time. Be frightened but intelligible. Hesitate when checking the building sign. Admit what you do not know.',
-    'You only see smoke spreading into the corridor, cannot see its source, are at Maple Court in Toa Payoh by the east lobby, and your neighbour is struggling to breathe. Do not invent a street number, injury, cause or response. If asked the location, give the building and entrance together.',
-    'When you tell the operator a fact, silently call the record_fact tool with fact_id set to location, smoke, or breathing. Never speak tool names. Do not dispatch units.',
+    profile.persona,
+    profile.factsPrompt,
+    `When you tell the operator a fact, silently call the record_fact tool with fact_id set to one of: ${profile.factIds.join(', ')}. Never speak tool names. Do not dispatch units.`,
     'Already recorded: ' +
       (recorded.length ? recorded.join(', ') : 'none') +
       '. Recent exchange: ' +

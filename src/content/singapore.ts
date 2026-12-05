@@ -16,7 +16,7 @@ export const defaultScenarios: readonly IncidentScenario[] = [
       location: fireLocation,
       hiddenFacts: [{ id: 'ignition', text: 'The fire started in a kitchen. Two occupants are still inside.' }],
       requiredResources: [{ type: 'fire', count: 1 }, { type: 'ambulance', count: 1 }],
-      resolution: { deadlineMs: 66000, workMs: 9000 },
+      resolution: { deadlineMs: 180000, workMs: 9000 },
     },
     caller: {
       name: 'Nur Aina', personality: 'Worried neighbour',
@@ -42,7 +42,7 @@ export const defaultScenarios: readonly IncidentScenario[] = [
       location: medicalLocation,
       hiddenFacts: [{ id: 'diagnosis', text: 'The passenger has a cardiac arrhythmia.' }],
       requiredResources: [{ type: 'ambulance', count: 1 }],
-      resolution: { deadlineMs: 56000, workMs: 7000 },
+      resolution: { deadlineMs: 165000, workMs: 7000 },
     },
     caller: {
       name: 'Dev Shah', personality: 'Station attendant',
@@ -66,7 +66,7 @@ export const defaultScenarios: readonly IncidentScenario[] = [
       location: trafficLocation,
       hiddenFacts: [{ id: 'cause', text: 'One driver missed a traffic signal.' }],
       requiredResources: [{ type: 'traffic_police', count: 1 }, { type: 'ambulance', count: 1 }],
-      resolution: { deadlineMs: 62000, workMs: 8000 },
+      resolution: { deadlineMs: 180000, workMs: 8000 },
     },
     caller: {
       name: 'Marcus Lim', personality: 'Passing cyclist',
@@ -90,7 +90,7 @@ export const defaultScenarios: readonly IncidentScenario[] = [
       location: crimeLocation,
       hiddenFacts: [{ id: 'suspect', text: 'The person has already left through the rear exit.' }],
       requiredResources: [{ type: 'police', count: 1 }],
-      resolution: { deadlineMs: 58000, workMs: 8000 },
+      resolution: { deadlineMs: 165000, workMs: 8000 },
     },
     caller: {
       name: 'Sarah Tan', personality: 'Shopkeeper',
@@ -114,7 +114,7 @@ export const defaultScenarios: readonly IncidentScenario[] = [
       location: rescueLocation,
       hiddenFacts: [{ id: 'fault', text: 'A power fault stopped the lift between floors.' }],
       requiredResources: [{ type: 'rescue', count: 1 }, { type: 'red_rhino', count: 1 }],
-      resolution: { deadlineMs: 65000, workMs: 11000 },
+      resolution: { deadlineMs: 180000, workMs: 11000 },
     },
     caller: {
       name: 'Adam Lee', personality: 'Building concierge',
@@ -138,7 +138,7 @@ export const defaultScenarios: readonly IncidentScenario[] = [
       location: publicSafetyLocation,
       hiddenFacts: [{ id: 'cause', text: 'The disturbance began over a misplaced order.' }],
       requiredResources: [{ type: 'police', count: 1 }],
-      resolution: { deadlineMs: 58000, workMs: 8000 },
+      resolution: { deadlineMs: 165000, workMs: 8000 },
     },
     caller: {
       name: 'Mei Tan', personality: 'Market supervisor',
@@ -170,6 +170,6 @@ export const defaultFleet: readonly UnitDefinition[] = [
 
 export const defaultSchedule = [
   { atMs: 0, scenarioId: 'toa-payoh-fire' },
-  { atMs: 28000, scenarioId: 'tampines-collapse' },
-  { atMs: 57000, scenarioId: 'jurong-disturbance' },
+  { atMs: 55000, scenarioId: 'tampines-collapse' },
+  { atMs: 115000, scenarioId: 'paya-lebar-collision' },
 ] as const;

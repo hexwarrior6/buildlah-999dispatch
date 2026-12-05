@@ -64,10 +64,19 @@ export interface OperatorKnowledge {
 
 export interface IncidentView {
   id: string;
+  scenarioId: string;
   channel: Channel;
+  kind: IncidentKind;
+  priority: Priority;
+  callerName: string;
+  callerPersonality: string;
   status: IncidentPhase;
   call: CallStatus;
   createdAtMs: number;
+  deadlineAtMs: number;
+  remainingMs: number;
+  workProgress?: number;
+  essentialFactCount: number;
   closedAtMs?: number;
   failureReason?: 'deadline' | 'shift_ended';
   knowledge: OperatorKnowledge;

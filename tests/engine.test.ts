@@ -297,11 +297,11 @@ test('isolates caller and operator views from truth, including when a caller rep
 });
 
 test('settles the default fixture shift with all three incidents resolved', () => {
-  const engine = createEventEngine({ scenarios: defaultScenarios, units: defaultFleet, schedule: defaultSchedule, shiftDurationMs: 150000 });
+  const engine = createEventEngine({ scenarios: defaultScenarios, units: defaultFleet, schedule: defaultSchedule, shiftDurationMs: 260000 });
   const orders = [
     { atMs: 0, units: ['F-06', 'M-03'] },
-    { atMs: 28000, units: ['M-08'] },
-    { atMs: 57000, units: ['P-12'] },
+    { atMs: 55000, units: ['M-08'] },
+    { atMs: 115000, units: ['T-02', 'M-08'] },
   ];
   let previousTime = 0;
   for (const { atMs, units } of orders) {
@@ -317,7 +317,7 @@ test('settles the default fixture shift with all three incidents resolved', () =
     for (const unit of units) value(engine.createDispatch(view.id, unit));
     previousTime = atMs;
   }
-  const end = value(engine.advanceSimulation(150000 - previousTime));
+  const end = value(engine.advanceSimulation(260000 - previousTime));
   equal(end.phase, 'finished');
   equal(engine.calculateSessionScore().resolved, 3);
   equal(engine.calculateSessionScore().failed, 0);
