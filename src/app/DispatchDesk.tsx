@@ -70,6 +70,11 @@ type CardTab = 'info' | 'dialogue' | 'onsite';
 
 export function DispatchDesk() {
   const handset = useRef<{ pickup(): void; stop(): void }>(null);
+  const [screen, setScreen] = useState<'title' | 'game'>('title');
+  const [voiceBanner, setVoiceBanner] = useState<{
+    live: boolean;
+    model?: string;
+  }>({ live: false });
   const [shiftKey, resetVoice] = useState(0);
   const [shift, setShift] = useState(createShift);
   const [world, setWorld] = useState(shift.snapshot);
@@ -97,6 +102,19 @@ export function DispatchDesk() {
     sync();
     document.addEventListener('fullscreenchange', sync);
     return () => document.removeEventListener('fullscreenchange', sync);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/voice/demo/status', { signal: controller.signal })
+      .then((r) => r.json())
+      .then((v) => {
+        if (!controller.signal.aborted) {
+          setVoiceBanner({ live: v.live === true, model: v.model });
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
   }, []);
 
   async function toggleFullscreen() {
@@ -134,7 +152,12 @@ export function DispatchDesk() {
   const anyCallActive = world.incidents.some((inc) => inc.call === 'active');
 
   // Tactical 0.2x slow-motion automatically during active emergency calls!
-  const effectiveRate = rate === 0 ? 0 : anyCallActive && rate === 1 ? 0.2 : rate;
+  const effectiveRate =
+    screen !== 'game' || rate === 0
+      ? 0
+      : anyCallActive && rate === 1
+        ? 0.2
+        : rate;
 
   useEffect(() => {
     if (!running || effectiveRate === 0 || busy) return;
@@ -223,8 +246,12 @@ export function DispatchDesk() {
   async function persist(mode: 'save' | 'load') {
     setBusy(true);
     try {
-      if (mode === 'load') replace(await loadShift());
-      else await saveShift(shift);
+      if (mode === 'load') {
+        replace(await loadShift());
+        setScreen('game');
+      } else {
+        await saveShift(shift);
+      }
       notify(mode === 'load' ? 'Shift restored.' : 'Shift saved.');
     } catch (e) {
       notify(
@@ -314,11 +341,133 @@ export function DispatchDesk() {
     </div>
   );
 
+  if (screen === 'title') {
+    return (
+      <main className="op-title-screen">
+        <div className="title-grid-bg" aria-hidden="true" />
+        <section className="title-card">
+          <div className="op-panel-head">
+            <span>SINGAPORE EMERGENCY OPERATIONS COMMAND · 999 / 995</span>
+            <span className={`gemini-pill ${voiceBanner.live ? 'online' : ''}`}>
+              {voiceBanner.live
+                ? `● ${voiceBanner.model || 'Gemini 3.8 Live'} Ready`
+                : '● Training Mode'}
+            </span>
+          </div>
+
+          <div className="title-hero">
+            <div className="title-logo-row">
+              <img src="/art/dispatch-mark.svg" alt="" />
+              <div>
+                <small>VOICE-CONTROLLED DISPATCH SIMULATOR</small>
+                <h1>WHAT’S YOUR EMERGENCY?</h1>
+              </div>
+            </div>
+            <p className="title-lead">
+              Step into the Singapore 999 / 995 dispatch desk. Speak naturally
+              with panicked AI callers powered by <b>Gemini Live</b>, extract
+              critical locations and hazards under time pressure, and route
+              SCDF &amp; SPF units across Singapore’s live road network.
+            </p>
+          </div>
+
+          <div className="title-steps">
+            <div className="title-step">
+              <span>01</span>
+              <h3>Answer Live Calls</h3>
+              <p>
+                Talk to real-time AI callers with distinct voices, emotions, and
+                natural interruptions. Time slows to 0.2× while you’re on the line.
+              </p>
+            </div>
+            <div className="title-step">
+              <span>02</span>
+              <h3>Verify Critical Intel</h3>
+              <p>
+                Ask for exact entrances, injuries, and hazards. Confirmed clues
+                automatically pin the incident on the tactical map.
+              </p>
+            </div>
+            <div className="title-step">
+              <span>03</span>
+              <h3>Dispatch &amp; Resolve</h3>
+              <p>
+                Deploy fire engines, ambulances, and patrol units by click or
+                radio voice. Deterministic engine scores your speed &amp; accuracy.
+              </p>
+            </div>
+          </div>
+
+          <div className="title-fleet-strip">
+            <img src="/art/fire-portrait.webp" alt="Fire engine" />
+            <img src="/art/ambulance-portrait.webp" alt="Ambulance" />
+            <img src="/art/police-portrait.webp" alt="Police car" />
+            <img src="/art/traffic_police-portrait.webp" alt="Traffic motorcycle" />
+            <img src="/art/red_rhino-portrait.webp" alt="Red Rhino" />
+            <img src="/art/rescue-portrait.webp" alt="Heavy rescue" />
+          </div>
+
+          <div className="title-cta-row">
+            <button
+              type="button"
+              className="primary-btn title-start-btn"
+              onClick={() => {
+                replace(createShift());
+                setScreen('game');
+              }}
+            >
+              ▶ START DISPATCH SHIFT
+            </button>
+            <button
+              type="button"
+              className="title-sec-btn"
+              disabled={busy}
+              onClick={() => persist('load')}
+            >
+              Resume Saved Shift
+            </button>
+            <button
+              type="button"
+              className="title-sec-btn"
+              disabled={busy}
+              onClick={checkMic}
+            >
+              <Icon name="mic" />
+              Test Microphone
+            </button>
+          </div>
+
+          {message && (
+            <p className="title-status" role="status">
+              {message}
+            </p>
+          )}
+
+          <footer className="title-foot">
+            <span>Built for JustBuildLah with Gemini 4</span>
+            <span>Gemini 3.8 Live · MapLibre GL · Google Cloud Run</span>
+          </footer>
+        </section>
+      </main>
+    );
+  }
+
   return (
     <main className="op-shell">
       {/* TOP TACTICAL BAR */}
       <header className="op-topbar">
         <div className="op-brand">
+          <button
+            type="button"
+            className="menu-back-btn"
+            title="Return to main menu"
+            onClick={() => {
+              handset.current?.stop();
+              setScreen('title');
+            }}
+          >
+            ←
+          </button>
           <img src="/art/dispatch-mark.svg" alt="" />
           <div>
             <h1>WHAT’S YOUR EMERGENCY?</h1>
