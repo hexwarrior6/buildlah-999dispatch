@@ -5,6 +5,7 @@ import {
   DEFAULT_GEMINI_LIVE_MODEL,
   DEFAULT_GEMINI_VOICE_NAME,
   buildCallerSystemPrompt,
+  buildRadioSystemPrompt,
   getScenarioProfile,
   isAllowedOrigin,
 } from './voiceProviders.mjs';
@@ -73,9 +74,10 @@ export function attachGeminiLiveSession(
         return;
       }
 
+      const mode = msg.mode === 'radio' ? 'radio' : 'caller';
       const profile = getScenarioProfile(msg.scenarioId);
       const validFacts = new Set(profile.factIds);
-      const sessionVoice = profile.voice || voiceName;
+      const sessionVoice = mode === 'radio' ? 'Charon' : profile.voice || voiceName;
       const known = Array.isArray(msg.known)
         ? msg.known.filter((id) => validFacts.has(id))
         : [];
@@ -99,6 +101,57 @@ export function attachGeminiLiveSession(
         },
       };
 
+      const dispatchUnitsTool = {
+        name: 'dispatch_units',
+        description:
+          'Dispatch one or more emergency units to the current incident via the deterministic game engine.',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            unit_ids: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description:
+                'Specific callsigns requested by Control (e.g. ["F-06", "M-03"]).',
+            },
+            unit_types: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.STRING,
+                enum: [
+                  'police',
+                  'traffic_police',
+                  'fire',
+                  'ambulance',
+                  'red_rhino',
+                  'rescue',
+                ],
+              },
+              description:
+                'Unit types requested by Control when specific callsigns are not named (e.g. ["fire", "ambulance"]).',
+            },
+            medical_note: {
+              type: Type.BOOLEAN,
+              description:
+                'True if Control relayed a patient/breathing/injury warning for medics.',
+            },
+          },
+        },
+      };
+
+      const systemText =
+        mode === 'radio'
+          ? buildRadioSystemPrompt(msg.radioContext || {})
+          : buildCallerSystemPrompt({
+              scenarioId: msg.scenarioId,
+              known,
+              history,
+            });
+      const tools =
+        mode === 'radio'
+          ? [{ functionDeclarations: [dispatchUnitsTool] }]
+          : [{ functionDeclarations: [recordFactTool] }];
+
       try {
         sendToClient({ type: 'status', status: 'connecting' });
         const ai = createClient(apiKey);
@@ -107,15 +160,7 @@ export function attachGeminiLiveSession(
           config: {
             responseModalities: [Modality.AUDIO],
             systemInstruction: {
-              parts: [
-                {
-                  text: buildCallerSystemPrompt({
-                    scenarioId: msg.scenarioId,
-                    known,
-                    history,
-                  }),
-                },
-              ],
+              parts: [{ text: systemText }],
             },
             speechConfig: {
               voiceConfig: {
@@ -126,7 +171,7 @@ export function attachGeminiLiveSession(
             },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
-            tools: [{ functionDeclarations: [recordFactTool] }],
+            tools,
           },
           callbacks: {
             onopen: () => {
@@ -197,6 +242,19 @@ export function attachGeminiLiveSession(
                           }
                         : { error: 'Fact unavailable.' },
                     });
+                  } else if (call.name === 'dispatch_units') {
+                    // Forward to client deterministic game engine; client replies with tool_result
+                    sendToClient({
+                      type: 'dispatch_request',
+                      callId: call.id,
+                      unitIds: Array.isArray(call.args?.unit_ids)
+                        ? call.args.unit_ids.map(String)
+                        : [],
+                      unitTypes: Array.isArray(call.args?.unit_types)
+                        ? call.args.unit_types.map(String)
+                        : [],
+                      medicalNote: Boolean(call.args?.medical_note),
+                    });
                   }
                 }
                 if (functionResponses.length && liveSession) {
@@ -226,18 +284,17 @@ export function attachGeminiLiveSession(
         liveSession = session;
 
         if (!resume) {
+          const introText =
+            mode === 'radio'
+              ? '[Field Radio Net connected. Give a very brief 4-word radio check-in like: "Radio net standing by, Control."]'
+              : `[${profile.channel} emergency line connected. Speak your opening plea naturally and urgently, similar to: "` +
+                (profile.opening || lines.opening[1]) +
+                '"]';
           session.sendClientContent({
             turns: [
               {
                 role: 'user',
-                parts: [
-                  {
-                    text:
-                      `[${profile.channel} emergency line connected. Speak your opening plea naturally and urgently, similar to: "` +
-                      (profile.opening || lines.opening[1]) +
-                      '"]',
-                  },
-                ],
+                parts: [{ text: introText }],
               },
             ],
             turnComplete: true,
@@ -265,6 +322,40 @@ export function attachGeminiLiveSession(
         });
       } catch {
         // Ignore transient write errors while closing
+      }
+      return;
+    }
+
+    if (msg.type === 'tool_result' && liveSession && msg.callId) {
+      try {
+        liveSession.sendToolResponse({
+          functionResponses: [
+            {
+              id: String(msg.callId),
+              name: String(msg.name || 'dispatch_units'),
+              response: msg.response || { result: 'Done.' },
+            },
+          ],
+        });
+      } catch {
+        // Ignore transient write errors
+      }
+      return;
+    }
+
+    if (msg.type === 'context_event' && liveSession && typeof msg.text === 'string') {
+      try {
+        liveSession.sendClientContent({
+          turns: [
+            {
+              role: 'user',
+              parts: [{ text: msg.text.slice(0, 500) }],
+            },
+          ],
+          turnComplete: true,
+        });
+      } catch {
+        // Ignore transient write errors
       }
       return;
     }

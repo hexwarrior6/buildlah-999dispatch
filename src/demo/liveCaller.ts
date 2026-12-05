@@ -3,16 +3,34 @@ import { audioFormat, decodeOutput, encodeInput } from '../audio/wire';
 import { demoRequest } from './media';
 import lines from './lines.json';
 
+export type LiveSessionHandle = {
+  sendContextEvent(text: string): void;
+};
+
 type Options = {
   signal: AbortSignal;
+  mode?: 'caller' | 'radio';
   scenarioId: string;
   factIds: string[];
+  radioContext?: {
+    incidentLabel: string;
+    locationConfirmed: boolean;
+    availableUnits: { id: string; type: string }[];
+    assignedUnits: { id: string; type: string; status: string }[];
+    knownFacts: string[];
+  };
   resume: boolean;
   history: string;
   known: string[];
   connected(): void;
+  onHandle?(handle: LiveSessionHandle): void;
   transcript(operator: boolean, text: string): void;
   fact(id: string): boolean;
+  onDispatchRequest?(req: {
+    unitIds: string[];
+    unitTypes: string[];
+    medicalNote: boolean;
+  }): { ok: boolean; summary: string };
   failed(message: string): void;
 };
 
@@ -188,14 +206,22 @@ export async function liveCaller(options: Options) {
           ws.send(JSON.stringify(packet));
       };
 
-      ws.onopen = () =>
+      ws.onopen = () => {
+        options.onHandle?.({
+          sendContextEvent(text: string) {
+            send({ type: 'context_event', text });
+          },
+        });
         send({
           type: 'start',
+          mode: options.mode || 'caller',
           scenarioId: options.scenarioId,
+          radioContext: options.radioContext,
           resume: options.resume,
           known: options.known,
           history: options.history,
         });
+      };
 
       ws.onmessage = ({ data }) => {
         if (signal.aborted) return;
@@ -240,6 +266,20 @@ export async function liveCaller(options: Options) {
                 learn(msg.factId, false);
               }
               break;
+            case 'dispatch_request': {
+              const res = options.onDispatchRequest?.({
+                unitIds: Array.isArray(msg.unitIds) ? msg.unitIds : [],
+                unitTypes: Array.isArray(msg.unitTypes) ? msg.unitTypes : [],
+                medicalNote: Boolean(msg.medicalNote),
+              }) ?? { ok: false, summary: 'Dispatch handler unavailable.' };
+              send({
+                type: 'tool_result',
+                callId: msg.callId,
+                name: 'dispatch_units',
+                response: { ok: res.ok, result: res.summary },
+              });
+              break;
+            }
             case 'error':
               fail(
                 msg.message ||

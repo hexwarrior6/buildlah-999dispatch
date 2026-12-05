@@ -14,7 +14,7 @@ export const DEMO_INTENTS = {
 };
 
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-3.8-live';
-export const DEFAULT_GEMINI_TEXT_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_TEXT_MODEL = 'gemini-3.5-flash';
 export const DEFAULT_GEMINI_TTS_MODEL = 'gemini-2.5-flash-preview-tts';
 export const DEFAULT_GEMINI_VOICE_NAME = 'Kore';
 
@@ -169,6 +169,34 @@ export function buildCallerSystemPrompt({
       (recorded.length ? recorded.join(', ') : 'none') +
       '. Recent exchange: ' +
       String(history || 'none').slice(-1400),
+  ].join('\n');
+}
+
+export function buildRadioSystemPrompt({
+  incidentLabel = 'Unconfirmed location',
+  locationConfirmed = false,
+  availableUnits = [],
+  assignedUnits = [],
+  knownFacts = [],
+} = {}) {
+  const availList = Array.isArray(availableUnits) && availableUnits.length
+    ? availableUnits.map((u) => `${u.id} (${u.type})`).join(', ')
+    : 'none available';
+  const assignedList = Array.isArray(assignedUnits) && assignedUnits.length
+    ? assignedUnits.map((u) => `${u.id} (${u.type}, ${u.status})`).join(', ')
+    : 'none yet';
+  const factsList = Array.isArray(knownFacts) && knownFacts.length
+    ? knownFacts.join('; ')
+    : 'none yet';
+
+  return [
+    'You are the Singapore SCDF & SPF Emergency Field Radio Net responding to the human dispatcher ("Control") in a live dispatch simulation.',
+    'STYLE: Speak like a crisp, calm, realistic emergency responder on a tactical radio channel. Keep every reply to 1-2 short sentences (e.g. "Copy Control, F-06 and M-03 rolling to Maple Court, ETA 16 seconds."). Never give long explanations. Understand casual English, Singlish, and Mandarin naturally.',
+    `CURRENT INCIDENT: Location = ${locationConfirmed ? incidentLabel : 'UNCONFIRMED (dispatch blocked until confirmed)'}.`,
+    `CONFIRMED INTEL: ${factsList}.`,
+    `AVAILABLE UNITS READY TO ROLL: ${availList}.`,
+    `UNITS ALREADY ASSIGNED TO THIS INCIDENT: ${assignedList}.`,
+    'TOOL RULE: Whenever Control orders you to send/dispatch/roll any units (by callsign like F-06/M-03 OR by type like fire/ambulance/police/traffic/rescue, OR "send both" / "send fire and medic"), IMMEDIATELY call the dispatch_units tool. Wait for the tool response and read back ONLY the exact units and ETAs confirmed by the game engine. If the tool reports an error (e.g. location unconfirmed or unit unavailable), politely report that exact reason over radio. Never invent unit dispatches without calling dispatch_units.',
   ].join('\n');
 }
 

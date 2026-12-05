@@ -10,7 +10,7 @@ import type { Shift } from '../session/shift';
 import type { IncidentView, UnitView } from '../simulation';
 import { nextCallHint, respondToCase, type Channel, type Line } from './case';
 import { demoRequest, playLine, recordTurn } from './media';
-import { liveCaller } from './liveCaller';
+import { liveCaller, type LiveSessionHandle } from './liveCaller';
 import lines from './lines.json';
 
 type Entry = { who: string; text: string; channel: Channel };
@@ -60,6 +60,8 @@ export function VoiceChannel({
   const [error, report] = useState('');
 
   const turn = useRef<AbortController | null>(null);
+  const liveHandle = useRef<LiveSessionHandle | null>(null);
+  const announcedUnits = useRef(new Set<string>());
   const audio = useRef<AbortController | null>(null);
   const stopMic = useRef<(() => void) | null>(null);
   const log = useRef<HTMLDivElement>(null);
@@ -108,9 +110,33 @@ export function VoiceChannel({
     }
   }, [resolved]);
 
+  useEffect(() => {
+    const assigned = units.filter(
+      (u) => u.status !== 'available' && u.incidentId === call.id,
+    );
+    const newlyDispatched = assigned.filter(
+      (u) => !announcedUnits.current.has(u.id),
+    );
+    if (newlyDispatched.length === 0) return;
+    for (const u of newlyDispatched) announcedUnits.current.add(u.id);
+    if (channel === 'caller' && liveHandle.current && stage === 'listening') {
+      const summary = newlyDispatched
+        .map((u) =>
+          u.status === 'en_route'
+            ? `${u.id} (${u.type.replaceAll('_', ' ')}, ETA ${Math.ceil(u.etaMs / 1000)}s)`
+            : `${u.id} (${u.type.replaceAll('_', ' ')}, on scene)`,
+        )
+        .join(', ');
+      liveHandle.current.sendContextEvent(
+        `[DISPATCH UPDATE: Control just dispatched ${summary} to your location. React briefly with natural relief.]`,
+      );
+    }
+  }, [units, call.id, channel, stage]);
+
   function cancel() {
     turn.current?.abort();
     turn.current = null;
+    liveHandle.current = null;
     audio.current?.abort();
     stopMic.current = null;
     setStage('idle');
@@ -126,35 +152,163 @@ export function VoiceChannel({
         report('Audio unavailable. The reply is in the transcript.');
     });
   }
-  function connectCaller(resume: boolean) {
+  function executeRadioDispatch(req: {
+    unitIds: string[];
+    unitTypes: string[];
+    medicalNote: boolean;
+  }): { ok: boolean; summary: string } {
+    const snap = shift.snapshot();
+    const incident = snap.incidents.find((inc) => inc.id === call.id);
+    if (!incident || incident.closedAtMs !== undefined) {
+      return { ok: false, summary: 'Incident is already closed.' };
+    }
+    if (!incident.knowledge.location) {
+      return {
+        ok: false,
+        summary:
+          'Cannot dispatch yet — caller location has not been confirmed. Ask the caller for their location first.',
+      };
+    }
+
+    const available = snap.units.filter((u) => u.status === 'available');
+    const chosen: string[] = [];
+
+    // 1. Match explicit callsigns requested
+    for (const rawId of req.unitIds) {
+      const norm = rawId.trim().toUpperCase();
+      const match = available.find((u) => u.id.toUpperCase() === norm);
+      if (match && !chosen.includes(match.id)) chosen.push(match.id);
+    }
+
+    // 2. Match requested unit types
+    for (const rawType of req.unitTypes) {
+      const match = available.find(
+        (u) => u.type === rawType && !chosen.includes(u.id),
+      );
+      if (match) chosen.push(match.id);
+    }
+
+    // 3. Fallback: if Control said "send both" / "send crews" without naming types, pick ideal units for incident kind
+    if (chosen.length === 0) {
+      const defaultsByKind: Record<string, string[]> = {
+        fire: ['fire', 'ambulance'],
+        medical: ['ambulance'],
+        traffic_accident: ['traffic_police', 'ambulance'],
+        crime: ['police'],
+        rescue: ['rescue', 'red_rhino'],
+        public_safety: ['police'],
+      };
+      const wanted = defaultsByKind[incident.kind] ?? ['police', 'ambulance'];
+      for (const t of wanted) {
+        const match = available.find(
+          (u) => u.type === t && !chosen.includes(u.id),
+        );
+        if (match) chosen.push(match.id);
+      }
+    }
+
+    if (chosen.length === 0) {
+      return {
+        ok: false,
+        summary: 'No matching units are currently available to dispatch.',
+      };
+    }
+
+    const medicalAlert =
+      req.medicalNote &&
+      incident.knowledge.facts.some((f) => f.id === 'breathing');
+    const dispatched: string[] = [];
+    for (const unitId of chosen) {
+      const res = shift.submit({
+        type: 'dispatch',
+        incident: incident.id,
+        unit: unitId,
+        ...(medicalAlert ? { breathingReport: true } : {}),
+      });
+      if (res.ok) {
+        const after = shift.snapshot().units.find((u) => u.id === unitId);
+        const eta =
+          after && after.status === 'en_route'
+            ? `ETA ${Math.ceil(after.etaMs / 1000)}s`
+            : 'rolling';
+        dispatched.push(`${unitId} (${eta})`);
+      }
+    }
+
+    if (dispatched.length === 0) {
+      return {
+        ok: false,
+        summary: 'Dispatch was rejected by the command engine.',
+      };
+    }
+
+    refresh();
+    startClock();
+    return {
+      ok: true,
+      summary: `Dispatched ${dispatched.join(' and ')} to ${incident.knowledge.location.label}${medicalAlert ? ' with medical breathing alert relayed to medics' : ''}.`,
+    };
+  }
+
+  function connectLive(mode: 'caller' | 'radio', resume: boolean) {
     cancel();
     const controller = new AbortController();
     turn.current = controller;
     setStage('connecting');
-    const current =
-      shift.snapshot().incidents.find((inc) => inc.id === call.id) ?? call;
+    const snap = shift.snapshot();
+    const current = snap.incidents.find((inc) => inc.id === call.id) ?? call;
     const factIds = [
       ...new Set([
         ...current.knowledge.facts.map((f) => f.id),
         ...current.availableQuestions.map((q) => q.factId),
       ]),
     ];
+    const targetChannel: Channel = mode === 'radio' ? 'crew' : 'caller';
     const options = {
       signal: controller.signal,
+      mode,
       scenarioId: current.scenarioId,
       factIds,
+      radioContext:
+        mode === 'radio'
+          ? {
+              incidentLabel:
+                current.knowledge.location?.label ?? 'Unconfirmed location',
+              locationConfirmed: Boolean(current.knowledge.location),
+              availableUnits: snap.units
+                .filter((u) => u.status === 'available')
+                .map((u) => ({ id: u.id, type: u.type })),
+              assignedUnits: snap.units
+                .filter(
+                  (u) => u.status !== 'available' && u.incidentId === current.id,
+                )
+                .map((u) => ({ id: u.id, type: u.type, status: u.status })),
+              knownFacts: current.knowledge.facts.map((f) => f.text),
+            }
+          : undefined,
       resume,
       known: current.knowledge.facts.map((f) => f.id),
       history: entries
-        .filter((e) => e.channel === 'caller')
+        .filter((e) => e.channel === targetChannel)
         .slice(-8)
         .map((e) => e.who + ': ' + e.text.slice(0, 250))
         .join('\n'),
+      onHandle: (handle: LiveSessionHandle) => {
+        liveHandle.current = handle;
+      },
       connected: () => setStage('listening'),
       transcript: (operator: boolean, text: string) =>
         setEntries((old) => [
           ...old,
-          { who: operator ? 'Control' : callerName, channel: 'caller', text },
+          {
+            who: operator
+              ? 'Control'
+              : mode === 'radio'
+                ? 'Field Radio'
+                : callerName,
+            channel: targetChannel,
+            text,
+          },
         ]),
       fact: (id: string) => {
         const result = shift.submit({
@@ -165,6 +319,7 @@ export function VoiceChannel({
         if (result.ok) refresh();
         return result.ok;
       },
+      onDispatchRequest: executeRadioDispatch,
       failed: (message: string) => {
         if (turn.current === controller) {
           cancel();
@@ -177,6 +332,9 @@ export function VoiceChannel({
         'Live audio unavailable. Retry or choose dialogue options.',
       ),
     );
+  }
+  function connectCaller(resume: boolean) {
+    connectLive('caller', resume);
   }
   useImperativeHandle(handset, () => ({
     pickup() {
@@ -191,8 +349,12 @@ export function VoiceChannel({
     if (next === channel && !notesOpen) return;
     cancel();
     setChannel(next);
-    if (live && next === 'caller')
-      connectCaller(entries.some((e) => e.channel === 'caller'));
+    if (live && answered) {
+      connectLive(
+        next === 'crew' ? 'radio' : 'caller',
+        entries.some((e) => e.channel === next),
+      );
+    }
   }
   function respond(intent: string, text: string) {
     if (!isFirstCase && channel === 'caller') {
@@ -217,6 +379,32 @@ export function VoiceChannel({
         ]);
         refresh();
       }
+      return;
+    }
+    if (!isFirstCase && channel === 'crew') {
+      if (intent === 'status') {
+        const avail = units.filter((u) => u.status === 'available').length;
+        setEntries((old) => [
+          ...old,
+          { who: 'Control', text, channel },
+          {
+            who: 'Field Radio',
+            text: `${avail} units standing by and ready for dispatch.`,
+            channel,
+          },
+        ]);
+        return;
+      }
+      const res = executeRadioDispatch({
+        unitIds: [],
+        unitTypes: [],
+        medicalNote: intent === 'dispatch_medical',
+      });
+      setEntries((old) => [
+        ...old,
+        { who: 'Control', text, channel },
+        { who: 'Field Radio', text: res.summary, channel },
+      ]);
       return;
     }
     const line = respondToCase(shift, call.id, channel, intent, text);
@@ -306,8 +494,11 @@ export function VoiceChannel({
   });
   const status = {
     idle: 'Ready',
-    connecting: 'Connecting microphone…',
-    listening: 'Live · speak to the caller',
+    connecting: 'Connecting Gemini Live…',
+    listening:
+      channel === 'crew'
+        ? 'Live Radio · speak dispatch orders'
+        : 'Live · speak to the caller',
     permission: 'Opening mic…',
     recording: 'Recording · tap to send',
     transcribing: 'Transcribing…',
@@ -458,21 +649,16 @@ export function VoiceChannel({
               )}
               <div className="voice-actions">
                 {inputOptions}
-                {live && channel === 'caller' && stage === 'idle' && (
+                {live && stage === 'idle' && (
                   <button
                     onClick={() =>
-                      connectCaller(entries.some((e) => e.channel === 'caller'))
+                      connectLive(
+                        channel === 'crew' ? 'radio' : 'caller',
+                        entries.some((e) => e.channel === channel),
+                      )
                     }
                   >
-                    Connect caller
-                  </button>
-                )}
-                {live && channel === 'crew' && (
-                  <button
-                    disabled={!['idle', 'recording'].includes(stage)}
-                    onClick={() => void transmit()}
-                  >
-                    {stage === 'recording' ? 'Stop & transmit' : 'Talk · Space'}
+                    {channel === 'crew' ? 'Connect Radio' : 'Connect Caller'}
                   </button>
                 )}
                 {stage === 'permission' && (
