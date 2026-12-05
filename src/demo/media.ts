@@ -1,5 +1,6 @@
 import { openMicrophone } from '../audio/microphone';
 import type { Line } from './case';
+import lines from './lines.json';
 
 export async function demoRequest(
   path: string,
@@ -71,6 +72,19 @@ export async function recordTurn(
   }
 }
 
+function speakFallback(text: string, signal: AbortSignal) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  const synth = window.speechSynthesis;
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = 'en-SG';
+  const cancel = () => synth.cancel();
+  signal.addEventListener('abort', cancel, { once: true });
+  utterance.onend = () => signal.removeEventListener('abort', cancel);
+  utterance.onerror = () => signal.removeEventListener('abort', cancel);
+  synth.cancel();
+  synth.speak(utterance);
+}
+
 export async function playLine(line: Line, signal: AbortSignal) {
   const response = await demoRequest(
     'clip',
@@ -78,6 +92,11 @@ export async function playLine(line: Line, signal: AbortSignal) {
     'application/json',
     signal,
   );
+  if (response.status === 204) {
+    signal.throwIfAborted();
+    speakFallback(lines[line][1], signal);
+    return;
+  }
   const blob = await response.blob();
   signal.throwIfAborted();
   const url = URL.createObjectURL(blob);

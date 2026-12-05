@@ -14,6 +14,24 @@ type Options = {
   failed(message: string): void;
 };
 
+type CallerSessionInfo =
+  | {
+      provider: 'gemini';
+      wsPath?: string;
+      voice?: string;
+    }
+  | {
+      provider?: 'elevenlabs';
+      signedUrl: string;
+      voiceId: string;
+    };
+
+function pcmFormatFromMime(mimeType?: string) {
+  const rateMatch = typeof mimeType === 'string' ? /rate=(\d+)/.exec(mimeType) : null;
+  const rate = rateMatch ? Number(rateMatch[1]) : 24000;
+  return audioFormat('pcm_' + (Number.isFinite(rate) ? rate : 24000));
+}
+
 // Start from the Answer/Resume gesture so browsers can unlock the speaker.
 export async function liveCaller(options: Options) {
   const { signal } = options;
@@ -26,6 +44,7 @@ export async function liveCaller(options: Options) {
   const sources = new Set<AudioBufferSourceNode>();
   const learned = new Set(options.known);
   let operatorSpoke = false;
+
   function silence() {
     for (const source of sources) {
       source.stop();
@@ -34,6 +53,25 @@ export async function liveCaller(options: Options) {
     sources.clear();
     playbackAt = 0;
   }
+
+  function playPcm(base64: string, format: ReturnType<typeof audioFormat>) {
+    const { samples, rate } = decodeOutput(base64, format);
+    if (!samples.length) return;
+    const buffer = context.createBuffer(1, samples.length, rate);
+    buffer.copyToChannel(samples, 0);
+    const node = context.createBufferSource();
+    node.buffer = buffer;
+    node.connect(context.destination);
+    sources.add(node);
+    node.onended = () => {
+      sources.delete(node);
+      node.disconnect();
+    };
+    playbackAt = Math.max(context.currentTime + 0.015, playbackAt);
+    node.start(playbackAt);
+    playbackAt += buffer.duration;
+  }
+
   function close() {
     clearTimeout(timeout);
     signal.removeEventListener('abort', close);
@@ -44,22 +82,48 @@ export async function liveCaller(options: Options) {
     silence();
     if (context.state !== 'closed') void context.close().catch(() => {});
   }
+
   function fail(message: string) {
     if (!signal.aborted) options.failed(message);
   }
+
   const timeout = window.setTimeout(
     () =>
       fail('Could not open the live line. Retry or choose dialogue options.'),
     20000,
   );
   signal.addEventListener('abort', close, { once: true });
-  const learn = (id: string) => {
-    if (!operatorSpoke || !['location', 'smoke', 'breathing'].includes(id))
+
+  const learn = (id: string, requireOperatorSpeech = true) => {
+    if (
+      (requireOperatorSpeech && !operatorSpoke) ||
+      !['location', 'smoke', 'breathing'].includes(id)
+    )
       return false;
     if (!learned.has(id) && !options.fact(id)) return false;
     learned.add(id);
     return true;
   };
+
+  function startMicStream(
+    format: ReturnType<typeof audioFormat>,
+    onChunk: (encoded: string) => void,
+  ) {
+    if (input || !mic) return;
+    input = new AudioWorkletNode(context, 'voice-microphone', {
+      channelCount: 1,
+    });
+    input.port.onmessage = ({ data: frame }: MessageEvent<Float32Array>) => {
+      onChunk(encodeInput(frame, context.sampleRate, format));
+    };
+    context
+      .createMediaStreamSource(mic.stream)
+      .connect(input)
+      .connect(context.destination);
+    clearTimeout(timeout);
+    options.connected();
+  }
+
   try {
     await Promise.all([
       context.resume(),
@@ -70,10 +134,119 @@ export async function liveCaller(options: Options) {
       }),
     ]);
     signal.throwIfAborted();
-    const info = await (
+    const info = (await (
       await demoRequest('caller-session', '{}', 'application/json', signal)
-    ).json();
+    ).json()) as CallerSessionInfo;
     signal.throwIfAborted();
+
+    if (info.provider === 'gemini') {
+      const protocol = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+      const ws = new WebSocket(
+        protocol +
+          window.location.host +
+          (info.wsPath || '/api/voice/demo/gemini-live'),
+      );
+      socket = ws;
+      const inputFormat = audioFormat('pcm_16000');
+      let pendingSpeaker: 'operator' | 'caller' | null = null;
+      let pendingText = '';
+
+      const flushTranscript = () => {
+        const text = pendingText.replace(/\[[^\]]*\]/g, '').trim();
+        if (pendingSpeaker && text) {
+          const isOperator = pendingSpeaker === 'operator';
+          if (isOperator) operatorSpoke = true;
+          options.transcript(isOperator, text);
+          if (
+            !isOperator &&
+            /Maple Court/i.test(text) &&
+            /east lobby/i.test(text)
+          ) {
+            learn('location', false);
+          }
+        }
+        pendingSpeaker = null;
+        pendingText = '';
+      };
+
+      const send = (packet: object) => {
+        if (!signal.aborted && ws.readyState === WebSocket.OPEN)
+          ws.send(JSON.stringify(packet));
+      };
+
+      ws.onopen = () =>
+        send({
+          type: 'start',
+          resume: options.resume,
+          known: options.known,
+          history: options.history,
+        });
+
+      ws.onmessage = ({ data }) => {
+        if (signal.aborted) return;
+        try {
+          const msg = JSON.parse(data);
+          switch (msg.type) {
+            case 'status':
+              if (msg.status === 'connected') {
+                startMicStream(inputFormat, (encoded) => {
+                  if (ws.bufferedAmount < 256000) {
+                    send({ type: 'audio', data: encoded });
+                  }
+                });
+              }
+              break;
+            case 'audio':
+              if (typeof msg.data === 'string') {
+                playPcm(msg.data, pcmFormatFromMime(msg.mimeType));
+              }
+              break;
+            case 'interrupted':
+              flushTranscript();
+              silence();
+              break;
+            case 'transcript': {
+              const speaker = msg.operator ? 'operator' : 'caller';
+              const chunk = String(msg.text || '');
+              if (!chunk) break;
+              if (pendingSpeaker && pendingSpeaker !== speaker) {
+                flushTranscript();
+              }
+              pendingSpeaker = speaker;
+              pendingText += chunk;
+              if (speaker === 'operator') operatorSpoke = true;
+              break;
+            }
+            case 'turn_complete':
+              flushTranscript();
+              break;
+            case 'fact':
+              if (typeof msg.factId === 'string') {
+                learn(msg.factId, false);
+              }
+              break;
+            case 'error':
+              fail(
+                msg.message ||
+                  'The caller connection failed. Retry or choose dialogue options.',
+              );
+              break;
+          }
+        } catch {
+          fail(
+            'The live line could not process the audio. Retry or choose dialogue options.',
+          );
+        }
+      };
+
+      ws.onerror = ws.onclose = () => {
+        flushTranscript();
+        fail('Live line disconnected. Retry or choose dialogue options.');
+      };
+      return;
+    }
+
+    // ElevenLabs ConvAI provider
     const ws = new WebSocket(info.signedUrl);
     socket = ws;
     const send = (packet: object) => {
@@ -109,54 +282,19 @@ export async function liveCaller(options: Options) {
         const msg = JSON.parse(data);
         switch (msg.type) {
           case 'conversation_initiation_metadata': {
-            if (input || !mic) return;
             const meta = msg.conversation_initiation_metadata_event;
             const format = audioFormat(
               meta.user_input_audio_format ?? 'pcm_16000',
             );
             output = audioFormat(meta.agent_output_audio_format ?? 'pcm_16000');
-            input = new AudioWorkletNode(context, 'voice-microphone', {
-              channelCount: 1,
-            });
-            input.port.onmessage = ({
-              data: frame,
-            }: MessageEvent<Float32Array>) => {
+            startMicStream(format, (encoded) => {
               if (ws.bufferedAmount < 256000)
-                send({
-                  user_audio_chunk: encodeInput(
-                    frame,
-                    context.sampleRate,
-                    format,
-                  ),
-                });
-            };
-            context
-              .createMediaStreamSource(mic.stream)
-              .connect(input)
-              .connect(context.destination);
-            clearTimeout(timeout);
-            options.connected();
+                send({ user_audio_chunk: encoded });
+            });
             break;
           }
           case 'audio': {
-            const { samples, rate } = decodeOutput(
-              msg.audio_event.audio_base_64,
-              output,
-            );
-            if (!samples.length) break;
-            const buffer = context.createBuffer(1, samples.length, rate);
-            buffer.copyToChannel(samples, 0);
-            const node = context.createBufferSource();
-            node.buffer = buffer;
-            node.connect(context.destination);
-            sources.add(node);
-            node.onended = () => {
-              sources.delete(node);
-              node.disconnect();
-            };
-            playbackAt = Math.max(context.currentTime + 0.015, playbackAt);
-            node.start(playbackAt);
-            playbackAt += buffer.duration;
+            playPcm(msg.audio_event.audio_base_64, output);
             break;
           }
           case 'interruption':
