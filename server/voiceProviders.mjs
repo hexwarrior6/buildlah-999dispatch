@@ -9,8 +9,8 @@ export const ALLOWED_INTENT_LABELS = [
 
 export const DEMO_INTENTS = {
   caller:
-    'location (address, landmark or entrance), breathing (injuries or people), smoke (visible conditions), clarify (unknown)',
-  crew: 'dispatch (explicitly order the paired F-06 and M-03 response group to the current incident at Maple Court east lobby), dispatch_medical (same explicit order AND the operator relays a person struggling to breathe in this transmission), status (query only), clarify (anything else, including negation, conflicting destination, a single-unit order or uncertain intent)',
+    'location (address, landmark, entrance, or where they are), breathing (injuries, people hurt, or breathing trouble), smoke (visible smoke, fire, or hazards), clarify (unknown)',
+  crew: 'dispatch (any natural order sending crews/fire/ambulance/both units to the incident, even using casual wording like "send both", "roll fire and medic", "go there now", or Mandarin/Singlish), dispatch_medical (same dispatch order AND mentions someone struggling to breathe, injured, or needing medics), status (asking unit status, location, or readiness), clarify (only if clearly unrelated, negated like "do not send", or completely unintelligible)',
 };
 
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-3.8-live';
@@ -163,7 +163,8 @@ export function buildCallerSystemPrompt({
   return [
     profile.persona,
     profile.factsPrompt,
-    `When you tell the operator a fact, silently call the record_fact tool with fact_id set to one of: ${profile.factIds.join(', ')}. Never speak tool names. Do not dispatch units.`,
+    'REALISM RULES: Speak like a real stressed Singapore resident on a phone call — keep replies short (1 to 2 natural sentences max, never give long speeches). Use realistic pauses or urgency when panicked, and noticeably calm down if the operator reassures you or says help is on the way. If the operator speaks casually, uses Singlish (e.g. "where ah?", "got anyone hurt?"), or asks in Mandarin, understand naturally and respond in character. If asked something vague or interrupted mid-sentence, react naturally without repeating a robotic script.',
+    `TOOL RULE: The moment you verbally mention a fact, silently call the record_fact tool with fact_id set to one of: ${profile.factIds.join(', ')}. Never say tool names aloud. Never dispatch units yourself.`,
     'Already recorded: ' +
       (recorded.length ? recorded.join(', ') : 'none') +
       '. Recent exchange: ' +

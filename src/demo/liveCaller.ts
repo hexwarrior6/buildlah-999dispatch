@@ -162,12 +162,21 @@ export async function liveCaller(options: Options) {
           const isOperator = pendingSpeaker === 'operator';
           if (isOperator) operatorSpoke = true;
           options.transcript(isOperator, text);
-          if (
-            !isOperator &&
-            /Maple Court/i.test(text) &&
-            /east lobby/i.test(text)
-          ) {
-            learn('location', false);
+          if (!isOperator) {
+            if (
+              (/Maple Court/i.test(text) && /east lobby|Toa Payoh/i.test(text)) ||
+              (/East Junction|Tampines/i.test(text) && /fare gate|exit|station/i.test(text)) ||
+              (/Fern Link|Paya Lebar/i.test(text) && /crossing|road|junction/i.test(text)) ||
+              (/Willow Court|Queenstown/i.test(text)) ||
+              (/Orchard Fern|Bishan/i.test(text)) ||
+              (/Lantern Market|Jurong East/i.test(text))
+            ) {
+              learn('location', false);
+            }
+            if (/smoke|corridor/i.test(text)) learn('smoke', false);
+            if (/struggling to breathe|can'?t breathe|breath/i.test(text)) learn('breathing', false);
+            if (/too weak|collapsed|awake/i.test(text)) learn('condition', false);
+            if (/injured|hurt|still in the car/i.test(text)) learn('injury', false);
           }
         }
         pendingSpeaker = null;
