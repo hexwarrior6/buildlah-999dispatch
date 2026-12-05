@@ -12,18 +12,22 @@ import {
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { IncidentKind, Position, WorldSnapshot } from '../simulation';
-import { fleetFeatures, fleetLayers, loadFleetSprites, type VehiclePose } from './fleetLayer';
+import {
+  fleetFeatures,
+  fleetLayers,
+  loadFleetSprites,
+  type VehiclePose,
+} from './fleetLayer';
 import { mapCoordinate } from './projection';
 
 setWorkerUrl(workerUrl);
 
-const MIN_ZOOM = 10;
-const MAX_ZOOM = 15;
-const QUICK_ZOOMS = [
-  { label: '1×', zoom: 10.6 },
-  { label: '2×', zoom: 11.8 },
-  { label: '4×', zoom: 13.0 },
-  { label: '8×', zoom: 14.2 },
+const MAX_ZOOM = 13.8;
+const ZOOM_OFFSETS = [
+  { label: '1×', delta: 0 },
+  { label: '1.5×', delta: 0.7 },
+  { label: '2.5×', delta: 1.6 },
+  { label: '4×', delta: 2.6 },
 ] as const;
 
 const KIND_ART: Record<IncidentKind, string> = {
@@ -34,6 +38,12 @@ const KIND_ART: Record<IncidentKind, string> = {
   rescue: '/art/incident-rescue.webp',
   public_safety: '/art/incident-public-safety.webp',
 };
+
+function departmentFor(type: string) {
+  if (type === 'ambulance') return 'ambulance';
+  if (type === 'fire' || type === 'red_rhino' || type === 'rescue') return 'fire';
+  return 'police';
+}
 
 function routeColorForUnit(type: string) {
   if (type === 'ambulance') return '#28e6a0';
@@ -57,7 +67,11 @@ const baseStyle: StyleSpecification = {
       attribution:
         '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
     },
-    fleet: { type: 'geojson', maxzoom: 17, data: { type: 'FeatureCollection', features: [] } },
+    fleet: {
+      type: 'geojson',
+      maxzoom: 17,
+      data: { type: 'FeatureCollection', features: [] },
+    },
     dispatchRoutes: {
       type: 'geojson',
       data: { type: 'FeatureCollection', features: [] },
@@ -67,21 +81,33 @@ const baseStyle: StyleSpecification = {
     {
       id: 'land',
       type: 'background',
-      paint: { 'background-color': '#071c30' },
+      paint: { 'background-color': '#071728' },
     },
     {
       id: 'water',
       type: 'fill',
       source: 'singapore',
       filter: ['==', 'kind', 'water'],
-      paint: { 'fill-color': '#03101d' },
+      paint: { 'fill-color': '#030b15' },
     },
     {
       id: 'parks',
       type: 'fill',
       source: 'singapore',
       filter: ['==', 'kind', 'park'],
-      paint: { 'fill-color': '#0c303c' },
+      paint: { 'fill-color': '#0a2733' },
+    },
+    {
+      id: 'expressway-glow',
+      type: 'line',
+      source: 'singapore',
+      filter: ['==', 'kind', 'expressway'],
+      paint: {
+        'line-color': '#3da5db',
+        'line-width': 6,
+        'line-opacity': 0.14,
+        'line-blur': 3,
+      },
     },
     {
       id: 'streets',
@@ -93,21 +119,21 @@ const baseStyle: StyleSpecification = {
           'match',
           ['get', 'kind'],
           'expressway',
-          '#4189b5',
+          '#4aa6db',
           'arterial',
-          '#215a80',
+          '#235a80',
           'connector',
-          '#1b4668',
-          '#143754',
+          '#194263',
+          '#12314c',
         ],
         'line-width': [
           'match',
           ['get', 'kind'],
           'expressway',
-          2.2,
+          2.0,
           'arterial',
-          1.4,
-          0.9,
+          1.25,
+          0.75,
         ],
       },
     },
@@ -117,9 +143,9 @@ const baseStyle: StyleSpecification = {
       source: 'dispatchRoutes',
       paint: {
         'line-color': ['coalesce', ['get', 'color'], '#38d2ff'],
-        'line-width': 10,
-        'line-opacity': 0.36,
-        'line-blur': 4,
+        'line-width': 11,
+        'line-opacity': 0.34,
+        'line-blur': 5,
       },
     },
     {
@@ -140,13 +166,13 @@ const baseStyle: StyleSpecification = {
       layout: {
         'text-field': ['upcase', ['get', 'label']],
         'text-font': ['Arial'],
-        'text-size': 11,
-        'text-letter-spacing': 0.14,
-        'text-padding': 10,
+        'text-size': 10.5,
+        'text-letter-spacing': 0.16,
+        'text-padding': 12,
       },
       paint: {
-        'text-color': '#8eb8d0',
-        'text-halo-color': '#041422',
+        'text-color': '#7fa8c4',
+        'text-halo-color': '#030d18',
         'text-halo-width': 2,
       },
     },
@@ -157,10 +183,10 @@ const baseStyle: StyleSpecification = {
 function overlayPadding(mapElement: HTMLDivElement | null) {
   if (!mapElement || mapElement.clientWidth <= 900) return 32;
   return {
-    left: 60,
-    right: 390,
-    top: 70,
-    bottom: 90,
+    left: 280,
+    right: 260,
+    top: 72,
+    bottom: 84,
   };
 }
 
@@ -185,10 +211,26 @@ export default function SectorMap({
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<Map | null>(null);
   const markers = useRef(new globalThis.Map<string, Marker>());
+  const hqMarkers = useRef<Marker[]>([]);
   const bubbleMarkers = useRef(new globalThis.Map<string, Marker>());
   const poses = useRef(new globalThis.Map<string, VehiclePose>());
   const popup = useRef<Popup | null>(null);
   const fleetTypes = useRef([...new Set(world.units.map((unit) => unit.type))]);
+  const initialBases = useRef(
+    Array.from(
+      new globalThis.Map(
+        world.units.map((u) => [
+          u.base,
+          {
+            base: u.base,
+            dept: departmentFor(u.type),
+            position: u.position,
+            unitId: u.id,
+          },
+        ]),
+      ).values(),
+    ),
+  );
   const selectUnit = useRef(onSelect);
   const selectIncidentRef = useRef(onSelectIncident);
 
@@ -199,6 +241,7 @@ export default function SectorMap({
     selectIncidentRef.current = onSelectIncident;
   }, [onSelectIncident]);
 
+  const [baseZoom, setBaseZoom] = useState<number>(10.6);
   const [zoom, setZoom] = useState<number>(10.6);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(false);
@@ -210,8 +253,12 @@ export default function SectorMap({
       map.current = new Map({
         container: container.current,
         style: baseStyle,
-        minZoom: MIN_ZOOM,
+        minZoom: 10.2,
         maxZoom: MAX_ZOOM,
+        maxBounds: [
+          [103.56, 1.18],
+          [104.09, 1.49],
+        ],
         scrollZoom: true,
         doubleClickZoom: true,
         touchZoomRotate: true,
@@ -228,8 +275,13 @@ export default function SectorMap({
         attributionControl: { compact: true },
       });
       const instance = map.current;
+      // Lock minZoom strictly to the 1x fitted Singapore island zoom!
+      const fittedZoom = Math.max(10.3, Number(instance.getZoom().toFixed(2)));
+      instance.setMinZoom(fittedZoom);
+      setBaseZoom(fittedZoom);
+      setZoom(fittedZoom);
+
       const syncZoom = () => setZoom(instance.getZoom());
-      syncZoom();
       instance.on('zoom', syncZoom);
 
       instance.addControl(new ScaleControl({ unit: 'metric' }), 'bottom-left');
@@ -237,6 +289,31 @@ export default function SectorMap({
         new NavigationControl({ showCompass: true, showZoom: false }),
         'bottom-right',
       );
+
+      // Render HQ Station Markers cleanly on the map
+      for (const hq of initialBases.current) {
+        const el = document.createElement('button');
+        el.type = 'button';
+        el.className = `hq-marker dept-${hq.dept}`;
+        el.title = `HQ · ${hq.base}`;
+        el.innerHTML = `
+          <img src="/art/${hq.dept}-station-badge.webp" alt="" />
+          <span>${hq.base.replace(/\s+(post|station)$/i, '')}</span>
+        `;
+        el.onclick = (e) => {
+          e.stopPropagation();
+          selectUnit.current(hq.unitId);
+          instance.flyTo({
+            center: mapCoordinate(hq.position),
+            zoom: Math.min(MAX_ZOOM, Math.max(instance.getZoom(), fittedZoom + 1.4)),
+            duration: 480,
+          });
+        };
+        const m = new Marker({ element: el, anchor: 'bottom', offset: [0, -18] })
+          .setLngLat(mapCoordinate(hq.position))
+          .addTo(instance);
+        hqMarkers.current.push(m);
+      }
 
       instance.once('load', async () => {
         try {
@@ -288,6 +365,8 @@ export default function SectorMap({
     return () => {
       markers.current.forEach((marker) => marker.remove());
       markers.current.clear();
+      hqMarkers.current.forEach((marker) => marker.remove());
+      hqMarkers.current = [];
       bubbleMarkers.current.forEach((marker) => marker.remove());
       bubbleMarkers.current.clear();
       disposed = true;
@@ -304,11 +383,11 @@ export default function SectorMap({
     if (!instance || !ready || !focusTarget) return;
     instance.flyTo({
       center: mapCoordinate(focusTarget.position),
-      zoom: Math.max(instance.getZoom(), 12.2),
-      duration: 520,
+      zoom: Math.min(MAX_ZOOM, Math.max(instance.getZoom(), baseZoom + 1.3)),
+      duration: 500,
       essential: true,
     });
-  }, [focusTarget, ready]);
+  }, [focusTarget, ready, baseZoom]);
 
   // Update fleet, routes, incident beacons, and radio speech bubbles
   useEffect(() => {
@@ -439,7 +518,7 @@ export default function SectorMap({
           marker = new Marker({
             element: el,
             anchor: 'bottom',
-            offset: [0, -22],
+            offset: [0, -24],
             subpixelPositioning: true,
           })
             .setLngLat(mapCoordinate(unit.position))
@@ -458,9 +537,14 @@ export default function SectorMap({
     }
   }, [world, ready, selected, selectedIncident, unitBubbles]);
 
-  const activeZoomIndex = QUICK_ZOOMS.reduce(
+  const zoomSteps = ZOOM_OFFSETS.map((item) => ({
+    label: item.label,
+    zoom: Math.min(MAX_ZOOM, baseZoom + item.delta),
+  }));
+
+  const activeZoomIndex = zoomSteps.reduce(
     (best, item, idx) =>
-      Math.abs(item.zoom - zoom) < Math.abs(QUICK_ZOOMS[best].zoom - zoom)
+      Math.abs(item.zoom - zoom) < Math.abs(zoomSteps[best].zoom - zoom)
         ? idx
         : best,
     0,
@@ -469,15 +553,16 @@ export default function SectorMap({
   return (
     <section className="sector" aria-label="Sector map" data-ready={ready}>
       <div className="map" ref={container} />
+      <div className="map-vignette" aria-hidden="true" />
       <div className="map-zoom-steps" role="group" aria-label="Map zoom">
-        {QUICK_ZOOMS.map((item, i) => (
+        {zoomSteps.map((item, i) => (
           <button
             key={item.label}
             type="button"
             aria-pressed={activeZoomIndex === i}
             aria-label={'Map zoom ' + item.label}
             onClick={() =>
-              map.current?.easeTo({ zoom: item.zoom, duration: 240 })
+              map.current?.easeTo({ zoom: item.zoom, duration: 280 })
             }
           >
             {item.label}

@@ -579,7 +579,7 @@ export function DispatchDesk() {
           />
         </Suspense>
 
-        {/* TOP-LEFT COMPACT STATS HUD (911 Operator style) */}
+        {/* TOP-LEFT COMPACT STATS HUD */}
         <aside className="op-stats-card" aria-label="Shift statistics">
           <div>
             <span>RESOLVED</span>
@@ -605,6 +605,87 @@ export function DispatchDesk() {
             })}
           </div>
         </aside>
+
+        {/* SELECTED UNIT & HQ DETAIL CARD */}
+        {unit && (
+          <aside
+            className={`op-unit-hq-card dept-${department(unit.type)}`}
+            aria-label="Selected unit and headquarters"
+          >
+            <div className="uhq-head">
+              <span className="uhq-kicker">SELECTED UNIT · {unit.agency}</span>
+              <span className={`uhq-pill status-${unit.status}`}>
+                {unit.status === 'available'
+                  ? 'READY'
+                  : unit.status === 'en_route'
+                    ? `EN ROUTE · ${Math.ceil(unit.etaMs / 1000)}s`
+                    : 'ON SCENE'}
+              </span>
+            </div>
+            <div className="uhq-hero">
+              <div className={`uhq-portrait dept-${department(unit.type)}`}>
+                <img
+                  src={'/art/' + unit.type + '-portrait.webp'}
+                  alt={unitNames[unit.type]}
+                />
+              </div>
+              <div className="uhq-identity">
+                <strong>{unit.id}</strong>
+                <span>{unitNames[unit.type]}</span>
+                <div className="uhq-base-row">
+                  <img
+                    src={'/art/' + department(unit.type) + '-station-badge.webp'}
+                    alt=""
+                  />
+                  <div>
+                    <small>HQ STATION</small>
+                    <b>{unit.base}</b>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="uhq-actions">
+              <button
+                type="button"
+                onClick={() => flyTo(unit.position)}
+              >
+                <Icon name="follow" />
+                Locate
+              </button>
+              {unit.status === 'available' ? (
+                <button
+                  type="button"
+                  className="primary-act"
+                  disabled={busy || !running || !activeIncident || !knownLocation}
+                  title={
+                    !knownLocation
+                      ? 'Confirm incident location before dispatching'
+                      : `Dispatch ${unit.id}`
+                  }
+                  onClick={() => dispatchUnitTo(unit.id)}
+                >
+                  <Icon name="dispatch" />
+                  Dispatch
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="recall-act"
+                  disabled={busy || !running}
+                  onClick={() =>
+                    send({
+                      type: 'recall',
+                      unit: unit.id,
+                      incident: unit.incidentId,
+                    })
+                  }
+                >
+                  Recall
+                </button>
+              )}
+            </div>
+          </aside>
+        )}
 
         {/* BOTTOM-CENTER ALERT DOCK (Pulsing NEW CALL & NEW INCIDENT) */}
         <div className="op-alert-dock">
