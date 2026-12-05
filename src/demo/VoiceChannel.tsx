@@ -57,6 +57,16 @@ export function VoiceChannel({
   );
 
   const [stage, setStage] = useState<Stage>('idle');
+  const [interim, setInterim] = useState<{
+    operator: boolean;
+    text: string;
+    channel: Channel;
+  } | null>(null);
+  const [shownWords, setShownWords] = useState(0);
+  const [activity, setActivity] = useState<{
+    userLevel: number;
+    aiSpeaking: boolean;
+  }>({ userLevel: 0, aiSpeaking: false });
   const [error, report] = useState('');
 
   const turn = useRef<AbortController | null>(null);
@@ -96,9 +106,33 @@ export function VoiceChannel({
       ]);
     }
   }, [answered, live]);
+  // Smooth word-by-word streaming reveal synced with live voice playback
+  useEffect(() => {
+    if (!interim) {
+      setShownWords(0);
+      return;
+    }
+    const words = interim.text.split(/\s+/).filter(Boolean);
+    if (interim.operator) {
+      setShownWords(words.length);
+      return;
+    }
+    if (shownWords >= words.length) return;
+    const timer = window.setInterval(() => {
+      setShownWords((n) => {
+        if (n >= words.length) {
+          window.clearInterval(timer);
+          return n;
+        }
+        return n + 1;
+      });
+    }, 85);
+    return () => window.clearInterval(timer);
+  }, [interim, shownWords]);
+
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [entries, channel, notesOpen]);
+  }, [entries, interim, shownWords, channel, notesOpen]);
   useEffect(() => {
     if (resolved) {
       cancel();
@@ -139,6 +173,8 @@ export function VoiceChannel({
     liveHandle.current = null;
     audio.current?.abort();
     stopMic.current = null;
+    setInterim(null);
+    setActivity({ userLevel: 0, aiSpeaking: false });
     setStage('idle');
     report('');
   }
@@ -295,6 +331,22 @@ export function VoiceChannel({
         .join('\n'),
       onHandle: (handle: LiveSessionHandle) => {
         liveHandle.current = handle;
+      },
+      onInterim: (operator: boolean, text: string) => {
+        if (!text) {
+          setInterim(null);
+          setShownWords(0);
+          return;
+        }
+        setInterim((prev) => {
+          if (!prev || prev.operator !== operator || prev.channel !== targetChannel) {
+            setShownWords(operator ? text.split(/\s+/).length : 1);
+          }
+          return { operator, text, channel: targetChannel };
+        });
+      },
+      onActivity: (next: { userLevel: number; aiSpeaking: boolean }) => {
+        setActivity(next);
       },
       connected: () => setStage('listening'),
       transcript: (operator: boolean, text: string) =>
@@ -492,18 +544,26 @@ export function VoiceChannel({
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
   });
-  const status = {
-    idle: 'Ready',
-    connecting: 'Connecting Gemini Live…',
-    listening:
-      channel === 'crew'
-        ? 'Live Radio · speak dispatch orders'
-        : 'Live · speak to the caller',
-    permission: 'Opening mic…',
-    recording: 'Recording · tap to send',
-    transcribing: 'Transcribing…',
-    replying: 'Waiting for reply…',
-  }[stage];
+  const liveStatusText =
+    stage === 'listening'
+      ? activity.aiSpeaking
+        ? channel === 'crew'
+          ? 'Field Radio speaking… (speak to interrupt)'
+          : `${callerName} speaking… (speak to interrupt)`
+        : activity.userLevel > 0.14
+          ? 'Control speaking…'
+          : channel === 'crew'
+            ? 'Live Radio · listening'
+            : 'Live Call · listening'
+      : {
+          idle: 'Ready',
+          connecting: 'Connecting Gemini Live…',
+          listening: 'Live · listening',
+          permission: 'Opening mic…',
+          recording: 'Recording · tap to send',
+          transcribing: 'Transcribing…',
+          replying: 'Waiting for reply…',
+        }[stage];
   const inputOptions = (
     <div className="voice-options">
       <label>
@@ -593,6 +653,30 @@ export function VoiceChannel({
                       <p>{entry.text}</p>
                     </div>
                   ))}
+                {interim && interim.channel === channel && (
+                  <div
+                    className={
+                      (interim.operator ? 'operator' : 'remote') + ' streaming'
+                    }
+                  >
+                    <b>
+                      {interim.operator
+                        ? 'Control'
+                        : channel === 'crew'
+                          ? 'Field Radio'
+                          : callerName}
+                    </b>
+                    <p>
+                      {interim.operator
+                        ? interim.text
+                        : interim.text
+                            .split(/\s+/)
+                            .slice(0, Math.max(1, shownWords))
+                            .join(' ')}
+                      <span className="stream-cursor" aria-hidden="true" />
+                    </p>
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -636,15 +720,32 @@ export function VoiceChannel({
                 </div>
               )}
               {live && (
-                <div className="voice-status-bar" role="status">
+                <div
+                  className={
+                    'voice-status-bar' +
+                    (activity.aiSpeaking ? ' ai-speaking' : '') +
+                    (activity.userLevel > 0.14 ? ' user-speaking' : '')
+                  }
+                  role="status"
+                >
                   {stage === 'listening' && (
                     <span className="voice-wave" aria-hidden="true">
-                      <i />
-                      <i />
-                      <i />
+                      {[0.6, 1, 0.75, 0.9, 0.5].map((mul, idx) => (
+                        <i
+                          key={idx}
+                          style={
+                            activity.aiSpeaking
+                              ? undefined
+                              : {
+                                  animation: 'none',
+                                  height: `${Math.max(3, Math.round(activity.userLevel * 15 * mul))}px`,
+                                }
+                          }
+                        />
+                      ))}
                     </span>
                   )}
-                  <span>{status}</span>
+                  <span>{liveStatusText}</span>
                 </div>
               )}
               <div className="voice-actions">

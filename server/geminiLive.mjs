@@ -171,6 +171,12 @@ export function attachGeminiLiveSession(
             },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
+            realtimeInputConfig: {
+              automaticActivityDetection: {
+                prefixPaddingMs: 120,
+                silenceDurationMs: 450,
+              },
+            },
             tools,
           },
           callbacks: {
@@ -200,6 +206,14 @@ export function attachGeminiLiveSession(
                       });
                     }
                   }
+                }
+
+                if (content.interimInputTranscription?.text) {
+                  sendToClient({
+                    type: 'interim_transcript',
+                    operator: true,
+                    text: content.interimInputTranscription.text,
+                  });
                 }
 
                 if (content.inputTranscription?.text) {

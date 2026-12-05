@@ -1,6 +1,6 @@
-// The worklet batches microphone frames off the main thread before encoding.
+// The worklet batches 60ms microphone frames off the main thread for smooth low-latency WS streaming.
 class VoiceMicrophoneProcessor extends AudioWorkletProcessor {
-  frameSize = Math.round(sampleRate * 0.02);
+  frameSize = Math.round(sampleRate * 0.06);
   samples = new Float32Array(this.frameSize);
   used = 0;
 

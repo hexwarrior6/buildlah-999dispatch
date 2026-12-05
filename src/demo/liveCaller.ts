@@ -24,6 +24,8 @@ type Options = {
   known: string[];
   connected(): void;
   onHandle?(handle: LiveSessionHandle): void;
+  onInterim?(operator: boolean, text: string): void;
+  onActivity?(state: { userLevel: number; aiSpeaking: boolean }): void;
   transcript(operator: boolean, text: string): void;
   fact(id: string): boolean;
   onDispatchRequest?(req: {
@@ -61,9 +63,19 @@ export async function liveCaller(options: Options) {
   let input: AudioWorkletNode | undefined;
   let output = audioFormat('pcm_16000');
   let playbackAt = 0;
+  let lastUserLevel = 0;
+  let lastActivityAt = 0;
   const sources = new Set<AudioBufferSourceNode>();
   const learned = new Set(options.known);
   let operatorSpoke = false;
+
+  function emitActivity(userLevel = lastUserLevel) {
+    lastUserLevel = userLevel;
+    const now = performance.now();
+    if (now - lastActivityAt < 70) return;
+    lastActivityAt = now;
+    options.onActivity?.({ userLevel, aiSpeaking: sources.size > 0 });
+  }
 
   function silence() {
     for (const source of sources) {
@@ -72,6 +84,7 @@ export async function liveCaller(options: Options) {
     }
     sources.clear();
     playbackAt = 0;
+    options.onActivity?.({ userLevel: lastUserLevel, aiSpeaking: false });
   }
 
   function playPcm(base64: string, format: ReturnType<typeof audioFormat>) {
@@ -82,12 +95,20 @@ export async function liveCaller(options: Options) {
     const node = context.createBufferSource();
     node.buffer = buffer;
     node.connect(context.destination);
+    const wasSilent = sources.size === 0;
     sources.add(node);
+    if (wasSilent) {
+      options.onActivity?.({ userLevel: lastUserLevel, aiSpeaking: true });
+    }
     node.onended = () => {
       sources.delete(node);
       node.disconnect();
+      if (sources.size === 0) {
+        options.onActivity?.({ userLevel: lastUserLevel, aiSpeaking: false });
+      }
     };
-    playbackAt = Math.max(context.currentTime + 0.015, playbackAt);
+    const minStart = context.currentTime + 0.045;
+    playbackAt = playbackAt < context.currentTime ? minStart : playbackAt;
     node.start(playbackAt);
     playbackAt += buffer.duration;
   }
@@ -137,6 +158,12 @@ export async function liveCaller(options: Options) {
       channelCount: 1,
     });
     input.port.onmessage = ({ data: frame }: MessageEvent<Float32Array>) => {
+      let sum = 0;
+      for (let i = 0; i < frame.length; i += 4) {
+        sum += frame[i] * frame[i];
+      }
+      const rms = Math.sqrt(sum / Math.max(1, frame.length / 4));
+      emitActivity(Math.min(1, rms * 6));
       onChunk(encodeInput(frame, context.sampleRate, format));
     };
     context
@@ -199,6 +226,7 @@ export async function liveCaller(options: Options) {
         }
         pendingSpeaker = null;
         pendingText = '';
+        options.onInterim?.(false, '');
       };
 
       const send = (packet: object) => {
@@ -246,6 +274,14 @@ export async function liveCaller(options: Options) {
               flushTranscript();
               silence();
               break;
+            case 'interim_transcript': {
+              const preview = String(msg.text || '').trim();
+              if (preview) {
+                if (msg.operator) operatorSpoke = true;
+                options.onInterim?.(Boolean(msg.operator), preview);
+              }
+              break;
+            }
             case 'transcript': {
               const speaker = msg.operator ? 'operator' : 'caller';
               const chunk = String(msg.text || '');
@@ -256,6 +292,10 @@ export async function liveCaller(options: Options) {
               pendingSpeaker = speaker;
               pendingText += chunk;
               if (speaker === 'operator') operatorSpoke = true;
+              const preview = pendingText.replace(/\[[^\]]*\]/g, '').trim();
+              if (preview) {
+                options.onInterim?.(speaker === 'operator', preview);
+              }
               break;
             }
             case 'turn_complete':

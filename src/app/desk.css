@@ -1893,17 +1893,48 @@ button:disabled {
   font-size: 12px;
 }
 
+.voice-log .streaming {
+  border-style: dashed;
+  opacity: 0.95;
+}
+
+.stream-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 12px;
+  margin-left: 4px;
+  vertical-align: -1px;
+  background: var(--cy);
+  border-radius: 1px;
+  animation: pulseOpacity 0.7s infinite;
+}
+
 .voice-status-bar {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border-radius: 3px;
-  background: rgba(34, 224, 155, 0.14);
-  border: 1px solid rgba(34, 224, 155, 0.45);
+  border-radius: 6px;
+  background: rgba(34, 224, 155, 0.12);
+  border: 1px solid rgba(34, 224, 155, 0.4);
   font-size: 11.5px;
   font-weight: 700;
   color: #bbf7d0;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.voice-status-bar.ai-speaking {
+  background: rgba(92, 200, 255, 0.16);
+  border-color: rgba(92, 200, 255, 0.65);
+  color: #d8f6ff;
+}
+
+.voice-status-bar.ai-speaking .voice-wave i {
+  background: var(--cy);
+}
+
+.voice-status-bar.user-speaking {
+  border-color: rgba(34, 224, 155, 0.85);
 }
 
 .voice-wave {
